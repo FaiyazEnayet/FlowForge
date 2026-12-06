@@ -1,0 +1,228 @@
+{
+  "all_detected": true,
+  "families": {
+    "imbalance": {
+      "control_estimate": {
+        "max_abs_residual": 1.5034709768910486,
+        "mean_abs_residual": 0.5233582831220728,
+        "violation_rate": 0.0
+      },
+      "detected": true,
+      "estimate": {
+        "max_abs_residual": 0.0,
+        "mean_abs_residual": 0.0,
+        "violation_rate": 0.0
+      },
+      "fit_estimate": {
+        "max_abs_residual": 0.0,
+        "mean_abs_residual": 0.0,
+        "violation_rate": 0.0
+      },
+      "sweep": [
+        {
+          "n_windows": 25,
+          "recovery_error": 0.0
+        },
+        {
+          "n_windows": 50,
+          "recovery_error": 0.0
+        },
+        {
+          "n_windows": 100,
+          "recovery_error": 0.0
+        },
+        {
+          "n_windows": 200,
+          "recovery_error": 0.0
+        },
+        {
+          "n_windows": 400,
+          "recovery_error": 0.0
+        }
+      ],
+      "truth": {
+        "log_size_mean": 4.605170185988092,
+        "log_size_std": 0.3
+      }
+    },
+    "leadlag": {
+      "control_estimate": {
+        "beta": 0.022112372232852964,
+        "lag": 2,
+        "xcorr_at_lag": 0.0231154837146948,
+        "xcorrs": [
+          0.004814705465383295,
+          0.016142761502209425,
+          0.0231154837146948,
+          0.007940111010993426,
+          -0.0007896498479595415,
+          -0.01877877781745269,
+          -0.01178842527225747
+        ]
+      },
+      "detected": true,
+      "estimate": {
+        "beta": 0.5072425883462096,
+        "lag": 3,
+        "xcorr_at_lag": 0.4488209835260315,
+        "xcorrs": [
+          -0.015677892510771504,
+          -0.024358941954354528,
+          0.002173389435107807,
+          0.4488209835260315,
+          -0.007654956948155414,
+          -0.0045671432391015294,
+          -0.026785791354702163
+        ]
+      },
+      "fit_estimate": {
+        "beta": 0.5311069474147628,
+        "lag": 3,
+        "xcorr_at_lag": 0.4699542413519486,
+        "xcorrs": [
+          -0.023264447618727396,
+          0.00022700412887534133,
+          -0.039896202409049744,
+          0.4699542413519486,
+          -0.01064661035041688,
+          0.011051198927069874,
+          -0.01345338973271261
+        ]
+      },
+      "sweep": [
+        {
+          "n_windows": 25,
+          "recovery_error": 0.0038585640694080436
+        },
+        {
+          "n_windows": 50,
+          "recovery_error": 0.016198535279810522
+        },
+        {
+          "n_windows": 100,
+          "recovery_error": 0.018365329531047858
+        },
+        {
+          "n_windows": 200,
+          "recovery_error": 0.01699949167449899
+        },
+        {
+          "n_windows": 400,
+          "recovery_error": 0.012886813085842386
+        }
+      ],
+      "truth": {
+        "beta": 0.5,
+        "eps_std": 1.0,
+        "lag": 3
+      }
+    },
+    "liquidity": {
+      "control_estimate": {
+        "acf1": 0.008152181161959815,
+        "mean_dwell": 2.0161290322580645,
+        "n_runs": 2976,
+        "threshold": 0.8962047492899298,
+        "wide_share": 0.498
+      },
+      "detected": true,
+      "estimate": {
+        "acf1": 0.8939464766844352,
+        "mean_dwell": 18.867924528301888,
+        "n_runs": 318,
+        "threshold": 0.8962047492899298,
+        "wide_share": 0.5295
+      },
+      "fit_estimate": {
+        "acf1": 0.9036120933329829,
+        "mean_dwell": 20.689655172413794,
+        "n_runs": 290,
+        "threshold": 0.8962047492899298,
+        "wide_share": 0.51
+      },
+      "sweep": [
+        {
+          "n_windows": 25,
+          "recovery_error": 0.04777005982892013
+        },
+        {
+          "n_windows": 50,
+          "recovery_error": 0.04853406566802898
+        },
+        {
+          "n_windows": 100,
+          "recovery_error": 0.013612093332982966
+        },
+        {
+          "n_windows": 200,
+          "recovery_error": 0.02091562192491858
+        },
+        {
+          "n_windows": 400,
+          "recovery_error": 0.00831639077149926
+        }
+      ],
+      "truth": {
+        "mean_dwell": 19.769357495881383,
+        "p_stay": 0.95,
+        "spread_tight_bps": 1.0,
+        "spread_wide_bps": 6.0,
+        "stationary_wide_share": 0.5,
+        "wide_share": 0.51975
+      }
+    },
+    "volatility": {
+      "control_estimate": {
+        "log_ratio": 0.03185326466545714,
+        "ratio": 1.032366009618713,
+        "rv_hi": 0.002828225988557042,
+        "rv_lo": 0.0028181991072001415
+      },
+      "detected": true,
+      "estimate": {
+        "log_ratio": 1.4049756659961372,
+        "ratio": 4.0754275685907,
+        "rv_hi": 0.003963021033209696,
+        "rv_lo": 0.0009773661228759266
+      },
+      "fit_estimate": {
+        "log_ratio": 1.4443390157981093,
+        "ratio": 4.23904927199599,
+        "rv_hi": 0.003989424740069929,
+        "rv_lo": 0.0009527851513140679
+      },
+      "sweep": [
+        {
+          "n_windows": 25,
+          "recovery_error": 0.055279131245921986
+        },
+        {
+          "n_windows": 50,
+          "recovery_error": 0.0032469990890151568
+        },
+        {
+          "n_windows": 100,
+          "recovery_error": 0.00458200659316943
+        },
+        {
+          "n_windows": 200,
+          "recovery_error": 0.0017624299065381877
+        },
+        {
+          "n_windows": 400,
+          "recovery_error": 0.0007969184021354714
+        }
+      ],
+      "truth": {
+        "ratio": 4.0,
+        "sigma_hi": 0.004,
+        "sigma_lo": 0.001,
+        "switch": 30
+      }
+    }
+  },
+  "n_detected": 4,
+  "n_families": 4,
+  "n_windows": 200,
+  "seed": 0
+}
