@@ -1,12 +1,14 @@
 __pycache__/
 *.pyc
 .venv/
-# The dataset NPZ stays gitignored, but the sanitized split manifest and
-# dataset card are committed (C02). The data/* form is required: a bare
-# negation under an ignored directory does not re-include the files.
+# The dataset NPZ stays gitignored, but the sanitized split manifest,
+# dataset card, and OOD manifest are committed (C02, C05). The data/*
+# form is required: a bare negation under an ignored directory does
+# not re-include the files.
 data/*
 !data/split_manifest.json
 !data/dataset_card.md
+!data/ood_manifest.json
 runs/
 *.npz
 .DS_Store

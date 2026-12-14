@@ -67,6 +67,41 @@ checkpoints. Rebuilding the dataset from the same recordings
 reproduces the same manifest SHA; retraining is not bit-reproducible
 across runs (see the README note on torch CPU training noise).
 
+## Multi-session OOD plan (C05, part 1)
+
+Independent BTCUSDT recordings now span 26 distinct UTC days
+(2026-10-30 to 2026-12-14), each a separate roughly 30-minute
+top-of-book session recorded from public Binance market data. Three
+further recording folders failed before flushing and are excluded,
+never counted as sessions. `data/ood_manifest.json` is the committed
+record: session identifiers, UTC days, time ranges, trade and quote
+counts, and per-file SHA-256 hashes, plus a day-disjoint chronological
+split plan (train 14 days, val 4, test 4, OOD 4). No UTC day and no
+session appears in two splits, and the OOD split is the latest days.
+Raw recordings stay local; the manifest contains hashes and counts
+only, and its own SHA-256 covers the session list and split
+assignment so any later edit is detectable.
+
+The OOD sessions stay untouched until the model and config are
+frozen: `flowforge.ood.OODHoldout` refuses access unless the config
+hash matches the frozen hash recorded before any sweep. Regime
+labels for subgroup fidelity come strictly from lookback aggregates
+ending at each window's start, with thresholds fit on train lookbacks
+only, and subgroup bins below the minimum window count report sample
+sizes instead of metrics. Part 1 fixes this protocol and the plan; it
+reports no OOD performance number. The measured multi-session
+experiment (DDPM, VAE, and chunk-copy rows with confidence intervals,
+nearest-neighbor memorization, and tail coverage) follows in part 2,
+and cross-session claims will extend only as far as these 26 recorded
+days support.
+
+```bash
+python examples/ood_eval.py --check-manifest data/ood_manifest.json
+# rebuild the manifest from local recordings:
+python examples/ood_eval.py --sessions-root ~/path/to/BTCUSDT \
+    --write-manifest data/ood_manifest.json
+```
+
 ## Pipeline
 
 All commands assume the repo root and `PYTHONPATH=.`.
