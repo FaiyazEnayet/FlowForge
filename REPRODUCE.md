@@ -102,6 +102,82 @@ python examples/ood_eval.py --sessions-root ~/path/to/BTCUSDT \
     --write-manifest data/ood_manifest.json
 ```
 
+## Data quantity, diversity and temporal quality (P01)
+
+`flowforge/quality.py` audits each separate recording before it can
+enter a dataset: timestamp monotonicity, quote crossing, source-time
+alignment between trades, quotes and recorder metadata, missingness
+on the one-second grid, trade and quote consistency, and one fixed
+exchange symbol. Actual market dates and the gaps between sessions
+are recorded as observed in `data/quality_report.json`; session
+independence is never invented by relabeling chunks of one
+recording. Effective coverage is stated in unique recorded seconds,
+independent sessions and days, traded volume, and a volatility and
+activity regime histogram, next to the window count and the overlap
+factor relating the two. Building a dataset with
+`examples/build_data.py` runs this audit automatically, refuses hard
+violations, and writes the coverage section into the dataset card
+from the same report, so the card always describes the recordings
+actually built from.
+
+The train-size comparison in `examples/data_scaling.py` uses only
+the 14 train days frozen in `data/ood_manifest.json`
+(2026-10-30 to 2026-11-23) as its pool. The manifest validation,
+test, and OOD days (2026-11-25 to 2026-12-14) are excluded and stay
+untouched: nothing here trains, tunes, or evaluates on them. Inside
+the pool, the last two days are validation and the next two are
+test, constant across arms, and the train arms are preregistered
+nested prefixes: small 4 sessions, medium 7, large 10, so no UTC
+day crosses partitions and train days precede validation days,
+which precede test days. An overlap control arm samples the small
+sessions at stride 4 instead of stride 10, matching the large arm's
+window count from the same unique seconds. Model size, epochs,
+paired seeds (0, 1, 2), and evaluation are frozen across arms:
+DDPM, VAE, and regime-matched chunk-copy rows, generated windows
+conditioned on the constant test regimes, scored by mean marginal
+Wasserstein-1 with paired moving-block bootstrap intervals for
+every arm difference. Standardization statistics come from the
+large train arm for every arm, so the evaluation scale is identical
+and no validation, test, or excluded day contributes to them.
+
+Measured run (`examples/data_scaling_results.json`, plot in
+`examples/data_scaling.svg`): the pool audit covers 14 sessions on
+14 distinct days, 25,184 unique recorded seconds (7.00 independent
+hours), 402,148 trades, activity from 2.38 to 44.09 trades per
+second across sessions, with zero quality violations and zero
+missing seconds. Test mean marginal W1 by arm (small, medium,
+large, overlap): DDPM 0.801, 0.346, 0.255, 0.220; VAE 0.441,
+0.438, 0.426, 0.402; chunk-copy 0.367, 0.186, 0.109, 0.338. The
+large-minus-small paired block intervals exclude zero for every
+method (DDPM -0.547, CI [-0.589, -0.482]; VAE -0.015, CI [-0.027,
+-0.001]; chunk-copy -0.258, CI [-0.297, -0.194]), so added
+independent days improve fidelity at this budget. The overlap
+control keeps the comparison honest: at the large arm's window
+count and optimizer-step count, denser sampling of the small
+sessions matches or beats the large arm for the two neural methods
+on test (large-minus-overlap +0.035 for DDPM, CI [+0.003, +0.067];
++0.024 for VAE, CI [+0.012, +0.037]), while chunk-copy, which has
+no training to benefit from extra steps, is far worse from the
+overlap arm than from genuine coverage (large-minus-overlap
+-0.229, CI [-0.282, -0.151]). Validation ordering also favors the
+large arm over overlap for both neural methods, and the validation
+days are a different regime from test (mean realized volatility
+1.19e-4 against 7.7e-5, activity 20.7 against 11.3 trades per
+second), so that domain shift is reported in the results file
+rather than pooled away. Read together: coverage gains are real,
+and at fixed epochs part of the neural gain is training-step and
+window-density gain, which a fixed-step rerun on more recorded
+days can separate further. These numbers describe only the
+recorded pool sessions; fixture numbers in tests are not
+comparable to them.
+
+```bash
+PYTHONPATH=. python examples/data_scaling.py \
+    --sessions-root ~/path/to/BTCUSDT
+# writes examples/data_scaling_results.json,
+# data/quality_report.json, and examples/data_scaling.svg
+```
+
 ## Pipeline
 
 All commands assume the repo root and `PYTHONPATH=.`.
@@ -118,7 +194,10 @@ python examples/build_data.py \
 Writes:
 - `data/book_windows.npz` — standardized windows (gitignored)
 - `data/split_manifest.json` — chunk hashes + split assignment (committed)
-- `data/dataset_card.md` — sessions, hours, split tables (committed)
+- `data/dataset_card.md`: sessions, hours, split tables, and the
+  automatic temporal quality and effective-coverage section (committed)
+- `data/quality_report.json`: per-session quality audit and coverage
+  of the recordings built from (committed)
 
 Splits are session-disjoint (FL3): whole chunks go to one split.
 

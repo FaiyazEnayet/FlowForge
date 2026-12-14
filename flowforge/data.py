@@ -795,8 +795,15 @@ def ensure_publishable(ds: BookDataset) -> None:
             "examples/build_data.py first")
 
 
-def dataset_card(ds: BookDataset) -> str:
-    """Markdown dataset card: sessions, hours, symbols, missingness."""
+def dataset_card(ds: BookDataset, quality_report: dict | None = None) -> str:
+    """Markdown dataset card: sessions, hours, symbols, missingness.
+
+    When a temporal quality report (flowforge.quality.audit_sessions)
+    is supplied, its effective-coverage section is appended, so the
+    card updates automatically with the audited session counts,
+    unique seconds, and regime coverage of the recordings actually
+    built from. examples/build_data.py always supplies one.
+    """
     lines = ["# Dataset card: book-state windows", ""]
     lines.append(f"- Sessions (chunks): {ds.n_chunks}")
     lines.append(f"- Total seconds of book data: {ds.n_seconds} "
@@ -842,6 +849,10 @@ def dataset_card(ds: BookDataset) -> str:
     lines.append("- No raw second appears in more than one split by construction "
                  "(whole sessions assigned).")
     lines.append("- Features standardized with train-split statistics only.")
+    if quality_report is not None:
+        from .quality import quality_section_markdown
+        lines.append("")
+        lines.append(quality_section_markdown(quality_report))
     return "\n".join(lines)
 
 
