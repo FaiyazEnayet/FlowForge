@@ -67,7 +67,7 @@ checkpoints. Rebuilding the dataset from the same recordings
 reproduces the same manifest SHA; retraining is not bit-reproducible
 across runs (see the README note on torch CPU training noise).
 
-## Multi-session OOD plan (C05, part 1)
+## Multi-session OOD plan and experiment (C05, parts 1 and 2)
 
 Independent BTCUSDT recordings now span 26 distinct UTC days
 (2026-10-30 to 2026-12-14), each a separate roughly 30-minute
@@ -88,18 +88,72 @@ hash matches the frozen hash recorded before any sweep. Regime
 labels for subgroup fidelity come strictly from lookback aggregates
 ending at each window's start, with thresholds fit on train lookbacks
 only, and subgroup bins below the minimum window count report sample
-sizes instead of metrics. Part 1 fixes this protocol and the plan; it
-reports no OOD performance number. The measured multi-session
-experiment (DDPM, VAE, and chunk-copy rows with confidence intervals,
-nearest-neighbor memorization, and tail coverage) follows in part 2,
-and cross-session claims will extend only as far as these 26 recorded
-days support.
+sizes instead of metrics. Part 1 fixed this protocol and the plan;
+part 2 ran the measured experiment under it, and cross-session
+claims extend only as far as these 26 recorded days support.
+
+Part 2 results (`examples/ood_experiment_results.json`, 99 KB) use
+the config fixed in advance in `flowforge.ood.DEFAULT_OOD_CONFIG`:
+the published baseline DDPM shape (ch 96, 3 blocks, 80 epochs, no
+EMA), the demo VAE budget (25 epochs), regime-matched chunk-copy
+with block length 4, seed 7 throughout. The config SHA-256
+(`7923bc5b83d9d4a268d58390ab4ba6cb9dc0d6ffcb6862ef77c709c839212355`)
+was recorded in a local freeze record before any test or OOD window
+was built; no sweep or tuning touched test or OOD days. Models
+trained on the 2,352 train windows only (val 672, test 672, OOD
+672). Test was generated and scored first; OOD access was then
+granted by the freeze guard under the frozen config, once.
+
+Mean feature-group W1 (train-standardized units, bootstrap 95% CI,
+200 resamples; lower is closer to real):
+
+| split | DDPM | VAE | chunk-copy |
+|---|---|---|---|
+| test (Dec 2-7) | 0.189 [0.173, 0.211] | 0.502 [0.481, 0.527] | 0.206 [0.180, 0.233] |
+| OOD (Dec 9-14) | 0.145 [0.134, 0.155] | 0.429 [0.417, 0.441] | 0.131 [0.125, 0.140] |
+
+On test the DDPM edges out copying nearby real train windows; on
+the later OOD days chunk-copy is ahead and the DDPM is close
+behind, with overlapping intervals. The VAE trails both by a wide
+margin on both splits. The OOD days are not harder in aggregate
+than the test days for any method, even though their lookback
+regimes sit far from train: every test and OOD window falls in the
+wide-spread half against the train median, and 269 of 672 test
+windows and 200 of 672 OOD windows sit above the train 90th
+percentile of lookback volatility. Fidelity is weakest exactly
+there: in the OOD volatility-tail bin, returns W1 is 0.58 for the
+DDPM and 0.67 for chunk-copy against 0.11 and 0.38 in the
+low-volatility bin. The DDPM's clearest OOD win is spread
+(0.059 against chunk-copy 0.092), and its clearest loss is returns
+(0.218 against 0.145). Two of the four test regime bins are scarce
+(17 and 9 windows) and report sample sizes only, as designed.
+
+Nearest-neighbor memorization ratios (generated median distance to
+train over held-out val median distance; 1.0 means generated
+windows sit as far from train as real held-out windows do): DDPM
+0.99 on test and 0.91 on OOD, VAE 0.59 and 0.55, chunk-copy 0 by
+construction. Tail coverage against val 1st/99th percentiles is in
+the report per feature; the spread channel reads near 1.0 for
+every method including chunk-copy, which records that val spreads
+were systematically tighter than train, test, and OOD spreads
+rather than a generator failure on its own. Four days per eval
+split support these comparisons for the recorded days; they do not
+establish regime robustness beyond the 26 sessions, and bootstrap
+intervals resample overlapping windows, so they state within-split
+precision rather than day-to-day variability. These numbers are a
+different population and split from the published 8-chunk dataset
+numbers and from any fixture number in tests.
 
 ```bash
 python examples/ood_eval.py --check-manifest data/ood_manifest.json
 # rebuild the manifest from local recordings:
 python examples/ood_eval.py --sessions-root ~/path/to/BTCUSDT \
     --write-manifest data/ood_manifest.json
+# run the frozen measured experiment (raw recordings stay local):
+python examples/ood_eval.py --sessions-root ~/path/to/BTCUSDT \
+    --manifest data/ood_manifest.json --run-experiment \
+    --freeze-record runs/ood_freeze.json \
+    --report examples/ood_experiment_results.json
 ```
 
 ## Data quantity, diversity and temporal quality (P01)

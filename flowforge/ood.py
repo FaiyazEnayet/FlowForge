@@ -1,12 +1,19 @@
-"""Multi-session out-of-distribution (OOD) protocol (C05, part 1).
+"""Multi-session out-of-distribution (OOD) protocol and experiment (C05).
 
-This module fixes the OOD evaluation plan before any model sweep can
-touch the holdout. It contains no training and makes no performance
-claim: it inventories independent recording sessions, plans a
-day-disjoint chronological train/val/test/OOD split, labels regimes
-causally from lookback aggregates, and scores generated windows with
-subgroup fidelity, nearest-neighbor memorization, and tail-coverage
-rows that each carry a bootstrap confidence interval.
+Part 1 fixed the OOD evaluation plan before any model sweep could
+touch the holdout: it inventories independent recording sessions,
+plans a day-disjoint chronological train/val/test/OOD split, labels
+regimes causally from lookback aggregates, and scores generated
+windows with subgroup fidelity, nearest-neighbor memorization, and
+tail-coverage rows that each carry a bootstrap confidence interval.
+
+Part 2 (the second half of this module) runs the measured experiment
+under that frozen plan: windows are built from the manifest sessions,
+the model/config hash is recorded before any test or OOD window is
+built, the DDPM and VAE train on train windows only, and full DDPM,
+VAE, and chunk-copy rows are reported on test first and then, after
+the freeze guard grants access, on the OOD holdout. No sweep or
+tuning touches test or OOD days.
 
 Discipline enforced here:
 
@@ -413,7 +420,9 @@ def subgroup_fidelity(real: np.ndarray, gen: np.ndarray,
 
 
 def nearest_neighbor_memorization(gen: np.ndarray, train_ref: np.ndarray,
-                                 val_ref: np.ndarray) -> dict:
+                                 val_ref: np.ndarray,
+                                 n_boot: int = 200,
+                                 seed: int = 0) -> dict:
     """Memorization and tail-coverage checks against train references.
 
     Generated windows should sit about as far from their nearest
@@ -422,7 +431,10 @@ def nearest_neighbor_memorization(gen: np.ndarray, train_ref: np.ndarray,
     median distances states that directly. Tail coverage compares,
     per feature, the generated mass beyond the real 1st/99th
     percentiles (computed on val) with the 2 percent a faithful
-    generator would place there.
+    generator would place there. Every reported number carries a
+    bootstrap confidence interval (resampling windows; the distance
+    arrays are computed once and resampled, so the interval is the
+    sampling precision of the statistic, not a re-generation).
     """
     def flat(x):
         x = np.asarray(x, dtype=np.float64)
@@ -430,30 +442,72 @@ def nearest_neighbor_memorization(gen: np.ndarray, train_ref: np.ndarray,
 
     def nn_dist(query, ref):
         q, r = flat(query), flat(ref)
-        # Chunked exact nearest neighbor in standardized space.
+        # Exact nearest neighbor in standardized space via the
+        # squared-distance identity, chunked so the distance block
+        # stays small however many train references there are.
+        r_sq = np.sum(r * r, axis=1)
         best = np.empty(len(q))
-        for i in range(0, len(q), 256):
-            d = np.linalg.norm(q[i:i + 256, None, :] - r[None, :, :],
-                               axis=2)
-            best[i:i + 256] = d.min(axis=1)
+        for i in range(0, len(q), 128):
+            block = q[i:i + 128]
+            d2 = (np.sum(block * block, axis=1)[:, None] + r_sq[None, :]
+                  - 2.0 * (block @ r.T))
+            nearest = np.argmin(d2, axis=1)
+            # Exact distance to the nearest reference: the identity
+            # above only locates it, so a verbatim copy reads exactly
+            # 0 rather than cancellation noise.
+            best[i:i + 128] = np.linalg.norm(
+                block - r[nearest], axis=1)
         return best
 
     gen_d = nn_dist(gen, train_ref)
     val_d = nn_dist(val_ref, train_ref)
     gen_arr = np.asarray(gen, dtype=np.float64)
     val_arr = np.asarray(val_ref, dtype=np.float64)
+    rng = np.random.default_rng(seed)
+
+    def boot_ci(values_fn, n):
+        boots = [values_fn(rng.integers(0, n, size=n))
+                 for _ in range(n_boot)]
+        return [float(np.quantile(boots, 0.025)),
+                float(np.quantile(boots, 0.975))]
+
     tail = {}
     for c, name in enumerate(FEATURE_NAMES):
         lo, hi = np.quantile(val_arr[:, :, c], [0.01, 0.99])
-        mass = float(np.mean((gen_arr[:, :, c] < lo) |
-                             (gen_arr[:, :, c] > hi)))
-        tail[name] = {"gen_tail_mass": mass, "expected_mass": 0.02}
+        # Per-window tail fraction; windows all have the same length,
+        # so its mean is exactly the pooled tail mass, and resampling
+        # windows gives the interval.
+        per_window = np.mean((gen_arr[:, :, c] < lo) |
+                             (gen_arr[:, :, c] > hi), axis=1)
+        tail[name] = {
+            "gen_tail_mass": float(per_window.mean()),
+            "gen_tail_mass_ci": boot_ci(
+                lambda idx, pw=per_window: float(pw[idx].mean()),
+                len(per_window)),
+            "expected_mass": 0.02,
+        }
+    ratio_boots = []
+    for _ in range(n_boot):
+        g = gen_d[rng.integers(0, len(gen_d), size=len(gen_d))]
+        v = val_d[rng.integers(0, len(val_d), size=len(val_d))]
+        ratio_boots.append(float(np.median(g) / np.median(v)))
     return {
         "gen_nn_distance_median": float(np.median(gen_d)),
+        "gen_nn_distance_median_ci": boot_ci(
+            lambda idx: float(np.median(gen_d[idx])), len(gen_d)),
         "val_nn_distance_median": float(np.median(val_d)),
+        "val_nn_distance_median_ci": boot_ci(
+            lambda idx: float(np.median(val_d[idx])), len(val_d)),
         "memorization_ratio": float(np.median(gen_d) / np.median(val_d)),
+        "memorization_ratio_ci": [
+            float(np.quantile(ratio_boots, 0.025)),
+            float(np.quantile(ratio_boots, 0.975))],
         "gen_nn_distance_q05": float(np.quantile(gen_d, 0.05)),
+        "gen_nn_distance_q05_ci": boot_ci(
+            lambda idx: float(np.quantile(gen_d[idx], 0.05)), len(gen_d)),
         "val_nn_distance_q05": float(np.quantile(val_d, 0.05)),
+        "val_nn_distance_q05_ci": boot_ci(
+            lambda idx: float(np.quantile(val_d[idx], 0.05)), len(val_d)),
         "tail_coverage": tail,
     }
 
@@ -513,7 +567,8 @@ def ood_report(real: np.ndarray, gens: dict[str, np.ndarray],
                 real, gens[name], labels, min_bin=min_bin,
                 n_boot=n_boot, seed=seed),
             "memorization": nearest_neighbor_memorization(
-                gens[name], train_ref, val_ref),
+                gens[name], train_ref, val_ref, n_boot=n_boot,
+                seed=seed),
         }
     return {
         "schema": "flowforge-ood-report/1",
@@ -524,4 +579,494 @@ def ood_report(real: np.ndarray, gens: dict[str, np.ndarray],
                  "sizes only. Fixture inputs produce fixture numbers, "
                  "which are not comparable to published real-data "
                  "numbers."),
+    }
+
+
+# ------------------------------------- measured experiment (part 2)
+#
+# The config below is fixed in advance, before any test or OOD window
+# is built: it reuses the published baseline DDPM shape (ch 96, 3
+# blocks, 80 epochs, no EMA, the sweep's baseline arm) and the demo's
+# VAE budget (25 epochs), with locked seeds. Nothing in it was chosen
+# by looking at test or OOD days, and the runner records its hash
+# before building windows, then refuses OOD scoring under any other
+# config. A different config is a different experiment and needs its
+# own freeze record before its own first test/OOD access.
+
+OOD_EXPERIMENT_SCHEMA = "flowforge-ood-experiment/1"
+
+DEFAULT_OOD_CONFIG = {
+    "seed": 7,
+    "window": 60,
+    "stride": 10,
+    "lookback": 60,
+    "ddpm": {
+        "ch": 96, "n_blocks": 3, "epochs": 80, "batch": 32,
+        "lr": 0.0002, "t_steps": 100, "beta_start": 0.0001,
+        "beta_end": 0.08, "ema_decay": None, "schedule": "linear",
+        "objective": "epsilon",
+    },
+    "vae": {"epochs": 25, "batch": 64, "lr": 0.001, "latent_dim": 16},
+    "chunk_copy": {"block_len": 4},
+    "eval": {"min_bin": DEFAULT_MIN_BIN, "n_boot": 200},
+}
+
+
+def frozen_ood_config() -> dict:
+    """A deep copy of the fixed experiment config (JSON round trip)."""
+    return json.loads(json.dumps(DEFAULT_OOD_CONFIG))
+
+
+def _validate_ood_config(config: dict) -> None:
+    from .data import LOOKBACK, STRIDE, WINDOW
+    if (config.get("window"), config.get("stride"),
+            config.get("lookback")) != (WINDOW, STRIDE, LOOKBACK):
+        raise ValueError(
+            "config window/stride/lookback must match the data "
+            f"pipeline constants ({WINDOW}/{STRIDE}/{LOOKBACK})")
+    for section in ("ddpm", "vae", "chunk_copy", "eval"):
+        if section not in config:
+            raise ValueError(f"config is missing the {section!r} section")
+    for section in ("ddpm", "vae"):
+        if int(config[section]["epochs"]) <= 0:
+            raise ValueError(f"config {section} epochs must be positive")
+    if int(config["eval"]["n_boot"]) <= 0:
+        raise ValueError("config eval n_boot must be positive")
+    if int(config["eval"]["min_bin"]) <= 0:
+        raise ValueError("config eval min_bin must be positive")
+
+
+def record_config_freeze(config: dict, manifest: dict,
+                         path: str | None = None) -> dict:
+    """Record the frozen config hash before any test/OOD access.
+
+    The record binds the config to the exact OOD manifest it will be
+    evaluated under. Writing it to `path` is the timestamped local
+    evidence that the freeze preceded window building; an existing
+    record for a different config or manifest is refused rather than
+    overwritten, so a freeze cannot be quietly re-issued after the
+    holdout has been seen.
+    """
+    _validate_ood_config(config)
+    verify_ood_manifest(manifest)
+    record = {
+        "schema": "flowforge-ood-freeze/1",
+        "config": json.loads(json.dumps(config)),
+        "config_sha256": config_sha256(config),
+        "manifest_sha256": manifest["manifest_sha256"],
+        "recorded_before_test_ood_access": True,
+    }
+    if path is not None:
+        if os.path.exists(path):
+            with open(path) as fh:
+                existing = json.load(fh)
+            if (existing.get("config_sha256") != record["config_sha256"]
+                    or existing.get("manifest_sha256")
+                    != record["manifest_sha256"]):
+                raise ValueError(
+                    "a freeze record for a different config or "
+                    "manifest already exists at this path; refusing "
+                    "to re-issue the freeze")
+            return existing
+        parent = os.path.dirname(os.path.abspath(path))
+        os.makedirs(parent, exist_ok=True)
+        with open(path, "w") as fh:
+            json.dump(record, fh, indent=2, sort_keys=True)
+            fh.write("\n")
+    return record
+
+
+def build_ood_windows(sessions_root: str, manifest: dict,
+                      config: dict, frozen_config_sha256: str):
+    """Windows for the four manifest splits, gated on the freeze.
+
+    The config hash is checked against the frozen hash before any
+    session folder is read, so test and OOD windows cannot be built
+    under an unfrozen config. Windows come from the standard data
+    pipeline over the manifest sessions in chronological order, with
+    the manifest's train/val days as train/val and its test+OOD days
+    as the pipeline's test pool, split back apart by session id.
+    Standardization and regime statistics are therefore fit on the
+    manifest train days only, exactly as the frozen plan requires,
+    and no window crosses a session boundary. Returns
+    (splits, dataset) where splits maps each split name to its
+    SplitWindows and dataset carries the train-fit statistics.
+    """
+    verify_ood_manifest(manifest)
+    _validate_ood_config(config)
+    if config_sha256(config) != frozen_config_sha256:
+        raise PermissionError(
+            "test/OOD windows stay unbuilt until model/config "
+            "freeze: the supplied config does not match the frozen "
+            "config hash")
+    from .data import SplitWindows, build_dataset
+
+    sessions = manifest["sessions"]
+    if [s["t0_ms"] for s in sessions] != sorted(
+            s["t0_ms"] for s in sessions):
+        raise ValueError("manifest sessions are not chronological")
+    plan = manifest["split_plan"]
+    index_of = {s["session_id"]: i for i, s in enumerate(sessions)}
+    split_indices = {
+        name: [index_of[i] for i in plan[name]["session_ids"]]
+        for name in SPLIT_NAMES}
+    chunk_dirs = [os.path.join(sessions_root, s["session_id"])
+                  for s in sessions]
+    for d in chunk_dirs:
+        if not os.path.isdir(d):
+            raise ValueError(f"manifest session folder missing: {d}")
+    ds = build_dataset(chunk_dirs, session_split={
+        "train": split_indices["train"],
+        "val": split_indices["val"],
+        "test": split_indices["test"] + split_indices["ood"],
+    })
+    built_ids = [os.path.basename(d) for d in ds.chunk_dirs]
+    if built_ids != [s["session_id"] for s in sessions]:
+        raise ValueError(
+            "built dataset sessions do not match the manifest "
+            "exactly (a session may have produced no usable bars); "
+            "refusing to score a split the manifest did not lock")
+
+    def subset(pool, keep_indices):
+        mask = np.isin(pool.session_ids, np.asarray(keep_indices))
+        return SplitWindows(
+            x=pool.x[mask], regime=pool.regime[mask],
+            t_start=pool.t_start[mask], t_end=pool.t_end[mask],
+            session_ids=pool.session_ids[mask],
+            past_activity=(None if pool.past_activity is None
+                           else pool.past_activity[mask]),
+            past_depth=(None if pool.past_depth is None
+                        else pool.past_depth[mask]))
+
+    splits = {
+        "train": ds.train,
+        "val": ds.val,
+        "test": subset(ds.test, split_indices["test"]),
+        "ood": subset(ds.test, split_indices["ood"]),
+    }
+    # Day/session disjointness, checked on the built windows
+    # themselves, not only on the manifest.
+    day_of = {index_of[s["session_id"]]: s["utc_day"] for s in sessions}
+    seen_sessions, seen_days = set(), set()
+    for name in SPLIT_NAMES:
+        ids = {int(i) for i in np.unique(splits[name].session_ids)}
+        days = {day_of[i] for i in ids}
+        if ids & seen_sessions or days & seen_days:
+            raise ValueError(f"split {name} overlaps an earlier split")
+        if ids != set(split_indices[name]):
+            raise ValueError(
+                f"split {name} windows do not cover exactly its "
+                f"manifest sessions")
+        if days != set(plan[name]["days"]):
+            raise ValueError(f"split {name} days disagree with manifest")
+        seen_sessions |= ids
+        seen_days |= days
+    return splits, ds
+
+
+def lookback_aggregates(split, regime_mean: np.ndarray,
+                        regime_std: np.ndarray):
+    """Raw causal lookback aggregates (vol, spread, activity).
+
+    Vol and spread are the window's regime features un-standardized
+    with the train-fit regime statistics; both were computed over
+    the lookback ending at the window start. Activity is the total
+    trade count over that same strictly past lookback.
+    """
+    if split.past_activity is None:
+        raise ValueError("split windows carry no past_activity")
+    vol = split.regime[:, 0].astype(np.float64) * regime_std[0] \
+        + regime_mean[0]
+    spread = split.regime[:, 1].astype(np.float64) * regime_std[1] \
+        + regime_mean[1]
+    activity = split.past_activity.astype(np.float64)
+    return vol, spread, activity
+
+
+def ood_labelings(split, regime_mean: np.ndarray,
+                  regime_std: np.ndarray, thresholds: RegimeThresholds,
+                  vol_tail_threshold: float) -> dict[str, list[str]]:
+    """Causal subgroup labelings for one split's windows.
+
+    Every label is a function of lookback aggregates only (the
+    seconds strictly before each window), against thresholds fit on
+    train lookbacks: the 8 conditional regime bins, high/low
+    activity, volatility low/high/tail (tail above the train 90th
+    percentile of lookback volatility), and tight/wide spread.
+    """
+    vol, spread, activity = lookback_aggregates(
+        split, regime_mean, regime_std)
+    return {
+        "regime_bins": causal_regime_labels(
+            vol, spread, activity, thresholds),
+        "activity_bins": [
+            "activity_high" if a > thresholds.activity_median
+            else "activity_low" for a in activity],
+        "volatility_bins": [
+            "vol_tail" if v > vol_tail_threshold
+            else "vol_high" if v > thresholds.vol_median
+            else "vol_low" for v in vol],
+        "spread_bins": [
+            "spread_wide" if s > thresholds.spread_median
+            else "spread_tight" for s in spread],
+    }
+
+
+def _mean_group_w1(real: np.ndarray, gen: np.ndarray) -> float:
+    cols = [[FEATURE_NAMES.index(n) for n in names]
+            for names in FEATURE_GROUPS.values()]
+    return float(np.mean([_group_w1(real, gen, c) for c in cols]))
+
+
+def ood_split_report(real: np.ndarray, gens: dict[str, np.ndarray],
+                     labelings: dict[str, list[str]],
+                     train_ref: np.ndarray, val_ref: np.ndarray,
+                     min_bin: int = DEFAULT_MIN_BIN,
+                     n_boot: int = 200, seed: int = 0) -> dict:
+    """Full DDPM/VAE/chunk-copy rows for one eval split (test or OOD).
+
+    Per method: overall per-group fidelity with a mean-group-W1
+    headline, the four causal subgroup labelings, and memorization /
+    tail coverage. Every number carries a bootstrap CI; scarce bins
+    report sizes and a flag instead of a metric. A missing required
+    method is an error, never a shorter table.
+    """
+    missing = [m for m in REQUIRED_METHODS if m not in gens]
+    if missing:
+        raise ValueError(
+            f"OOD report requires DDPM + VAE + chunk-copy rows; "
+            f"missing {missing}")
+    methods = {}
+    for mi, name in enumerate(REQUIRED_METHODS):
+        gen = gens[name]
+        rng = np.random.default_rng(seed + 7919 * mi)
+        point = _mean_group_w1(real, gen)
+        boots = []
+        for _ in range(n_boot):
+            take = rng.integers(0, len(real), size=len(real))
+            boots.append(_mean_group_w1(real[take], gen[take]))
+        entry = {
+            "mean_group_w1": point,
+            "mean_group_w1_ci": [float(np.quantile(boots, 0.025)),
+                                 float(np.quantile(boots, 0.975))],
+            "overall": subgroup_fidelity(
+                real, gen, ["all"] * len(real), min_bin=1,
+                n_boot=n_boot, seed=seed + 104729 * mi)["all"],
+        }
+        for li, (labeling, labels) in enumerate(labelings.items()):
+            entry[labeling] = subgroup_fidelity(
+                real, gen, labels, min_bin=min_bin, n_boot=n_boot,
+                seed=seed + 104729 * mi + 1299709 * (li + 1))
+        entry["memorization"] = nearest_neighbor_memorization(
+            gen, train_ref, val_ref, n_boot=n_boot,
+            seed=seed + 15485863 * (mi + 1))
+        methods[name] = entry
+    return {"n_windows": int(len(real)), "methods": methods}
+
+
+def run_ood_experiment(sessions_root: str, manifest: dict,
+                       config: dict | None = None,
+                       freeze_record_path: str | None = None,
+                       progress=print) -> dict:
+    """Run the frozen multi-session OOD experiment end to end.
+
+    Order is the protocol: verify the manifest, record the frozen
+    config hash, only then build windows; train on train windows
+    only; generate and score test; then ask the freeze guard for
+    OOD access and score the holdout. The returned report is the
+    small derived artifact that gets committed; raw recordings and
+    generated windows stay local.
+    """
+    config = frozen_ood_config() if config is None else config
+    freeze = record_config_freeze(config, manifest,
+                                  path=freeze_record_path)
+    frozen_hash = freeze["config_sha256"]
+    progress(f"frozen config SHA-256: {frozen_hash} "
+             f"(recorded before any test/OOD window was built)")
+    holdout = OODHoldout(frozen_hash)
+
+    splits, ds = build_ood_windows(sessions_root, manifest, config,
+                                   frozen_hash)
+    counts = {name: int(len(splits[name].x)) for name in SPLIT_NAMES}
+    progress(f"windows per split: {counts}")
+
+    train_vol, train_spread, train_activity = lookback_aggregates(
+        splits["train"], ds.regime_mean, ds.regime_std)
+    thresholds = fit_regime_thresholds(
+        train_vol, train_spread, train_activity)
+    vol_tail = float(np.quantile(train_vol, 0.90))
+
+    import torch
+
+    from .baselines import (RegimeMatchedChunkCopyBaseline,
+                            segment_ids_from_windows)
+    from .models import (BookDDPM, CondVAE, count_params, set_seed,
+                         train_ddpm, train_vae)
+
+    seed = int(config["seed"])
+    set_seed(seed)
+    x_train = torch.from_numpy(
+        np.ascontiguousarray(splits["train"].x))
+    r_train = torch.from_numpy(
+        np.ascontiguousarray(splits["train"].regime))
+
+    vae_cfg = config["vae"]
+    vae = CondVAE(latent_dim=int(vae_cfg["latent_dim"]), seed=seed)
+    vae_hist = train_vae(vae, x_train, r_train,
+                         epochs=int(vae_cfg["epochs"]),
+                         batch=int(vae_cfg["batch"]),
+                         lr=float(vae_cfg["lr"]), seed=seed,
+                         verbose=False)
+    vae.eval()
+    progress(f"vae trained: final loss {vae_hist[-1]:.4f}")
+
+    ddpm_cfg = config["ddpm"]
+    ddpm = BookDDPM(t_steps=int(ddpm_cfg["t_steps"]),
+                    beta_start=float(ddpm_cfg["beta_start"]),
+                    beta_end=float(ddpm_cfg["beta_end"]),
+                    ch=int(ddpm_cfg["ch"]),
+                    n_blocks=int(ddpm_cfg["n_blocks"]),
+                    schedule=ddpm_cfg["schedule"],
+                    objective=ddpm_cfg["objective"], seed=seed)
+    ddpm_hist, _ema = train_ddpm(
+        ddpm, x_train, r_train, epochs=int(ddpm_cfg["epochs"]),
+        batch=int(ddpm_cfg["batch"]), lr=float(ddpm_cfg["lr"]),
+        seed=seed, ema_decay=ddpm_cfg["ema_decay"], verbose=False)
+    ddpm.eval()
+    progress(f"ddpm trained: final loss {ddpm_hist[-1]:.4f}")
+
+    seg_train = segment_ids_from_windows(
+        splits["train"].session_ids, splits["train"].t_start,
+        splits["train"].t_end)
+    chunk_copy = RegimeMatchedChunkCopyBaseline(
+        splits["train"].x, splits["train"].regime,
+        block_len=int(config["chunk_copy"]["block_len"]),
+        session_ids=splits["train"].session_ids,
+        segment_ids=seg_train)
+
+    # Generation seeds are fixed offsets from the config seed, so a
+    # rerun of the frozen config draws the same generations.
+    gen_seeds = {
+        "test": {"vae": seed + 101, "ddpm": seed + 201,
+                 "chunk_copy": seed + 301},
+        "ood": {"vae": seed + 102, "ddpm": seed + 202,
+                "chunk_copy": seed + 302},
+    }
+
+    def generate(split_name: str) -> dict[str, np.ndarray]:
+        split = splits[split_name]
+        regime = torch.from_numpy(np.ascontiguousarray(split.regime))
+        seeds = gen_seeds[split_name]
+        with torch.inference_mode():
+            gen_vae = vae.generate(regime,
+                                   seed=seeds["vae"]).numpy()
+        gen_ddpm = ddpm.sample(regime, seed=seeds["ddpm"],
+                               batch_size=32).numpy()
+        gen_copy, _stats = chunk_copy.generate(
+            len(split.x), split.regime, seed=seeds["chunk_copy"])
+        return {"ddpm": gen_ddpm, "vae": gen_vae,
+                "chunk_copy": gen_copy}
+
+    eval_cfg = config["eval"]
+    split_reports = {}
+    for split_name in ("test", "ood"):
+        if split_name == "ood":
+            # The holdout opens only here, under the frozen config,
+            # after test has been scored. Any other config raises.
+            holdout.access(config)
+            progress("OOD holdout access granted under the frozen "
+                     "config; scoring the latest days")
+        gens = generate(split_name)
+        labelings = ood_labelings(
+            splits[split_name], ds.regime_mean, ds.regime_std,
+            thresholds, vol_tail)
+        split_reports[split_name] = ood_split_report(
+            splits[split_name].x, gens, labelings,
+            splits["train"].x, splits["val"].x,
+            min_bin=int(eval_cfg["min_bin"]),
+            n_boot=int(eval_cfg["n_boot"]),
+            seed=seed + (0 if split_name == "test" else 500000))
+        for method in REQUIRED_METHODS:
+            row = split_reports[split_name]["methods"][method]
+            progress(
+                f"{split_name} {method}: mean group W1 "
+                f"{row['mean_group_w1']:.4f} "
+                f"[{row['mean_group_w1_ci'][0]:.4f}, "
+                f"{row['mean_group_w1_ci'][1]:.4f}], memorization "
+                f"ratio "
+                f"{row['memorization']['memorization_ratio']:.3f}")
+
+    plan = manifest["split_plan"]
+    return {
+        "schema": OOD_EXPERIMENT_SCHEMA,
+        "manifest_sha256": manifest["manifest_sha256"],
+        "config": config,
+        "config_sha256": frozen_hash,
+        "freeze": {
+            "recorded_before_test_ood_access": True,
+            "ood_access_count": holdout.access_count,
+            "order": ("config hash recorded, then windows built, "
+                      "models trained on train only, test scored, "
+                      "then OOD access granted and holdout scored"),
+        },
+        "generation_seeds": gen_seeds,
+        "sessions": {
+            "n_sessions": manifest["n_sessions"],
+            "n_distinct_days": manifest["n_distinct_days"],
+            "first_day": manifest["first_day"],
+            "last_day": manifest["last_day"],
+            "failed_folders_excluded":
+                manifest["failed_folders_excluded"],
+            "split_days": {n: plan[n]["days"] for n in SPLIT_NAMES},
+            "split_session_ids": {
+                n: plan[n]["session_ids"] for n in SPLIT_NAMES},
+        },
+        "windows_per_split": counts,
+        "thresholds_train_fit": {
+            "vol_median": thresholds.vol_median,
+            "spread_median_bps": thresholds.spread_median,
+            "activity_median_trades": thresholds.activity_median,
+            "vol_q90_tail": vol_tail,
+        },
+        "training": {
+            "train_windows": counts["train"],
+            "vae_final_loss": float(vae_hist[-1]),
+            "vae_params": int(count_params(vae)),
+            "ddpm_final_loss": float(ddpm_hist[-1]),
+            "ddpm_params": int(count_params(ddpm)),
+            "torch_version": torch.__version__,
+        },
+        "eval": {
+            "min_bin": int(eval_cfg["min_bin"]),
+            "n_boot": int(eval_cfg["n_boot"]),
+            "feature_groups": {k: list(v) for k, v in
+                               FEATURE_GROUPS.items()},
+            "units": ("W1 distances are in train-standardized feature "
+                      "units, averaged over each group's features "
+                      "and over window seconds"),
+        },
+        "splits": split_reports,
+        "limitations": [
+            "Four days per eval split: test and OOD numbers describe "
+            "these recorded days, and cross-session claims extend "
+            "only as far as 26 independent sessions support. No "
+            "regime-robustness claim beyond that is made.",
+            "Bootstrap intervals resample windows; windows overlap "
+            "(60 s windows at a 10 s stride), so intervals state "
+            "within-split sampling precision and understate "
+            "day-to-day variability.",
+            "Chunk-copy rows copy real train windows by construction, "
+            "so their nearest-neighbor distance to train is zero; "
+            "they are the copy-nearby-real-data control, not a "
+            "generator.",
+            "Generated windows are conditioned on each real window's "
+            "causal regime features; subgroup rows inherit that "
+            "window's lookback label.",
+        ],
+        "comparability": (
+            "Real-data numbers from the 26 manifest sessions under "
+            "the frozen day-disjoint split. They are a different "
+            "population and split from the published 8-chunk "
+            "dataset numbers and from any fixture number in tests; "
+            "do not compare across those populations."),
     }

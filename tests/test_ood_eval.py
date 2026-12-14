@@ -248,3 +248,274 @@ def test_stage3_flowforge_05_part_1_report_requires_all_methods():
             assert group["w1"] is not None and group["ci"] is not None
             assert group["ci"][0] <= group["ci"][1]
         assert "memorization_ratio" in method["memorization"]
+
+
+# ------------------------------------------------------- C05 part 2
+#
+# Fixture sessions below are synthetic recordings written to a temp
+# folder; every number they produce is a fixture number, not
+# comparable to published real-data numbers.
+
+def _write_fixture_sessions(root, n_days=12, seconds=240):
+    """One synthetic recording folder per day, 1 quote per second."""
+    import pandas as pd
+
+    root.mkdir(parents=True, exist_ok=True)
+    for d in range(1, n_days + 1):
+        rng = np.random.default_rng(1000 + d)
+        folder = root / f"session-day{d:02d}"
+        folder.mkdir()
+        t0 = _ms(d)
+        secs = np.arange(seconds)
+        mid = 100.0 * np.exp(np.cumsum(
+            rng.normal(0, 0.0005 * (1 + d % 3), seconds)))
+        spread = mid * (0.0002 + 0.0001 * (d % 4))
+        quotes = pd.DataFrame({
+            "time": t0 + secs * 1000,
+            "bid_px": mid - spread / 2,
+            "bid_sz": rng.uniform(0.5, 2.0, seconds),
+            "ask_px": mid + spread / 2,
+            "ask_sz": rng.uniform(0.5, 2.0, seconds),
+        })
+        n_trades = seconds * (1 + d % 5)
+        trade_secs = rng.integers(0, seconds, n_trades)
+        trades = pd.DataFrame({
+            "time": t0 + trade_secs * 1000 + rng.integers(0, 999, n_trades),
+            "price": mid[trade_secs],
+            "qty": rng.uniform(0.01, 0.5, n_trades),
+            "is_buyer_maker": rng.random(n_trades) < 0.5,
+        }).sort_values("time")
+        quotes.to_parquet(folder / "quotes.parquet")
+        trades.to_parquet(folder / "trades.parquet")
+        (folder / "meta.json").write_text(json.dumps({
+            "symbol": "BTCUSDT", "n_trades": int(n_trades),
+            "n_quotes": int(seconds), "t0_ms": int(t0),
+            "t1_ms": int(t0 + seconds * 1000)}))
+    return root
+
+
+def _fixture_manifest(tmp_path, n_days=12):
+    root = _write_fixture_sessions(tmp_path / "BTCUSDT", n_days=n_days)
+    sessions, failed = inventory_sessions(str(root))
+    assert failed == []
+    return root, build_ood_manifest(sessions, failed)
+
+
+def _tiny_config():
+    from flowforge.ood import frozen_ood_config
+    config = frozen_ood_config()
+    config["ddpm"].update({"ch": 16, "n_blocks": 1, "epochs": 1,
+                           "batch": 16})
+    config["vae"].update({"epochs": 1, "batch": 16})
+    config["eval"].update({"min_bin": 5, "n_boot": 20})
+    return config
+
+
+def test_stage3_flowforge_05_part_2_freeze_before_window_build(tmp_path):
+    from flowforge.ood import (build_ood_windows, record_config_freeze)
+    root, manifest = _fixture_manifest(tmp_path)
+    config = _tiny_config()
+    freeze_path = tmp_path / "freeze.json"
+    record = record_config_freeze(config, manifest,
+                                  path=str(freeze_path))
+    assert record["config_sha256"] == config_sha256(config)
+    assert record["manifest_sha256"] == manifest["manifest_sha256"]
+    assert record["recorded_before_test_ood_access"] is True
+    # building windows under any other config is refused outright
+    other = _tiny_config()
+    other["ddpm"]["epochs"] = 2
+    with pytest.raises(PermissionError, match="freeze"):
+        build_ood_windows(str(root), manifest, other,
+                          record["config_sha256"])
+    # the freeze cannot be re-issued for a different config later
+    with pytest.raises(ValueError, match="re-issue"):
+        record_config_freeze(other, manifest, path=str(freeze_path))
+    # same config, same manifest: the recorded freeze stands
+    again = record_config_freeze(config, manifest,
+                                 path=str(freeze_path))
+    assert again["config_sha256"] == record["config_sha256"]
+
+
+def test_stage3_flowforge_05_part_2_windows_day_disjoint(tmp_path):
+    from flowforge.ood import build_ood_windows, record_config_freeze
+    root, manifest = _fixture_manifest(tmp_path)
+    # 12 fixture days at the planner minima: 6/2/2/2
+    assert {k: len(v["days"]) for k, v in
+            manifest["split_plan"].items()} == {
+                "train": 6, "val": 2, "test": 2, "ood": 2}
+    config = _tiny_config()
+    frozen = record_config_freeze(config, manifest)["config_sha256"]
+    splits, ds = build_ood_windows(str(root), manifest, config, frozen)
+    # 240 s sessions: 239 usable bars, window starts at 60..170 step
+    # 10 gives 12 windows per session
+    assert {k: len(v.x) for k, v in splits.items()} == {
+        "train": 72, "val": 24, "test": 24, "ood": 24}
+    seen_ids, seen_days = set(), set()
+    day_of = {s["session_id"]: s["utc_day"]
+              for s in manifest["sessions"]}
+    for name, split in splits.items():
+        ids = {manifest["sessions"][int(i)]["session_id"]
+               for i in np.unique(split.session_ids)}
+        assert ids == set(manifest["split_plan"][name]["session_ids"])
+        assert not (ids & seen_ids)
+        days = {day_of[i] for i in ids}
+        assert days == set(manifest["split_plan"][name]["days"])
+        assert not (days & seen_days)
+        seen_ids |= ids
+        seen_days |= days
+    # standardization is train-fit: train windows have zero mean and
+    # unit std per feature by construction
+    flat = splits["train"].x.reshape(-1, N_FEATURES)
+    assert np.allclose(flat.mean(axis=0), 0, atol=1e-5)
+    assert np.allclose(flat.std(axis=0), 1, atol=1e-4)
+
+
+def test_stage3_flowforge_05_part_2_insufficient_days_rejected(tmp_path):
+    from flowforge.ood import manifest_sha256
+    _root, manifest = _fixture_manifest(tmp_path)
+    # shrink OOD below its 2-day minimum and re-hash: still refused
+    shrunk = json.loads(json.dumps(manifest))
+    day = shrunk["split_plan"]["ood"]["days"].pop(0)
+    sid = shrunk["split_plan"]["ood"]["session_ids"].pop(0)
+    shrunk["split_plan"]["test"]["days"].append(day)
+    shrunk["split_plan"]["test"]["session_ids"].append(sid)
+    shrunk["manifest_sha256"] = manifest_sha256(shrunk)
+    with pytest.raises(ValueError, match="below its minimum"):
+        verify_ood_manifest(shrunk)
+
+
+def test_stage3_flowforge_05_part_2_causal_labelings_known_answer():
+    from flowforge.data import SplitWindows
+    from flowforge.ood import RegimeThresholds, ood_labelings
+    # regime_mean 0 / regime_std 1 makes regime columns the raw
+    # lookback aggregates: vol [0.1, 0.5, 2.0], spread [1, 5, 9]
+    split = SplitWindows(
+        x=np.zeros((3, WINDOW, N_FEATURES), dtype=np.float32),
+        regime=np.array([[0.1, 1.0], [0.5, 5.0], [2.0, 9.0]],
+                        dtype=np.float32),
+        t_start=np.zeros(3), t_end=np.zeros(3),
+        session_ids=np.zeros(3, dtype=np.int64),
+        past_activity=np.array([10.0, 100.0, 1000.0],
+                               dtype=np.float32))
+    thr = RegimeThresholds(vol_median=0.3, spread_median=4.0,
+                           activity_median=50.0)
+    labels = ood_labelings(split, np.zeros(2), np.ones(2), thr,
+                           vol_tail_threshold=1.0)
+    assert labels["volatility_bins"] == ["vol_low", "vol_high",
+                                         "vol_tail"]
+    assert labels["activity_bins"] == ["activity_low",
+                                       "activity_high",
+                                       "activity_high"]
+    assert labels["spread_bins"] == ["spread_tight", "spread_wide",
+                                     "spread_wide"]
+    assert labels["regime_bins"][2] == \
+        "vol_high|spread_wide|activity_high"
+    # labels depend only on lookback aggregates: changing the scored
+    # window content cannot change any label
+    split.x[:] = 123.0
+    assert ood_labelings(split, np.zeros(2), np.ones(2), thr,
+                         vol_tail_threshold=1.0) == labels
+
+
+def test_stage3_flowforge_05_part_2_memorization_cis():
+    train = _windows(30, seed=21)
+    val = _windows(20, seed=22)
+    copied = train[:20].copy()
+    rep = nearest_neighbor_memorization(copied, train, val, n_boot=50,
+                                        seed=3)
+    # copied train windows sit at distance exactly 0, CI included
+    assert rep["memorization_ratio"] == pytest.approx(0.0)
+    assert rep["memorization_ratio_ci"] == [0.0, 0.0]
+    assert rep["gen_nn_distance_median_ci"] == [0.0, 0.0]
+    for key in ("val_nn_distance_median", "gen_nn_distance_q05",
+                "val_nn_distance_q05"):
+        lo, hi = rep[key + "_ci"]
+        assert lo <= rep[key] <= hi
+    for row in rep["tail_coverage"].values():
+        lo, hi = row["gen_tail_mass_ci"]
+        assert lo <= row["gen_tail_mass"] <= hi
+        assert row["expected_mass"] == 0.02
+
+
+def test_stage3_flowforge_05_part_2_split_report_all_rows_cis():
+    from flowforge.ood import ood_split_report
+    real = _windows(40, seed=31)
+    labelings = {
+        "regime_bins": ["bin_a"] * 35 + ["bin_scarce"] * 5,
+        "activity_bins": ["activity_low"] * 20
+        + ["activity_high"] * 20,
+        "volatility_bins": ["vol_low"] * 20 + ["vol_high"] * 16
+        + ["vol_tail"] * 4,
+        "spread_bins": ["spread_tight"] * 20 + ["spread_wide"] * 20,
+    }
+    gens = {"ddpm": _windows(40, seed=32),
+            "vae": _windows(40, seed=33)}
+    with pytest.raises(ValueError, match="chunk-copy"):
+        ood_split_report(real, gens, labelings, _windows(30, seed=34),
+                         _windows(30, seed=35), n_boot=10)
+    gens["chunk_copy"] = _windows(40, seed=36)
+    rep = ood_split_report(real, gens, labelings,
+                           _windows(30, seed=34),
+                           _windows(30, seed=35), min_bin=30,
+                           n_boot=20, seed=5)
+    assert set(rep["methods"]) == {"ddpm", "vae", "chunk_copy"}
+    for row in rep["methods"].values():
+        lo, hi = row["mean_group_w1_ci"]
+        # percentile bootstrap of a W1 statistic is biased upward at
+        # small n, so the interval need not bracket the point; it
+        # must be ordered, finite, and on the same scale
+        assert 0 <= lo <= hi
+        assert lo < row["mean_group_w1"] + 0.05
+        for group in row["overall"]["groups"].values():
+            assert group["w1"] is not None and group["ci"] is not None
+        # scarce bins flag instead of printing a metric
+        scarce = row["regime_bins"]["bin_scarce"]
+        assert scarce["insufficient"] is True
+        assert all(g["w1"] is None for g in scarce["groups"].values())
+        assert row["volatility_bins"]["vol_tail"]["insufficient"] \
+            is True
+        mem = row["memorization"]
+        assert mem["memorization_ratio_ci"][0] \
+            <= mem["memorization_ratio"] \
+            <= mem["memorization_ratio_ci"][1]
+
+
+def test_stage3_flowforge_05_part_2_experiment_end_to_end(tmp_path):
+    from flowforge.ood import run_ood_experiment
+    root, manifest = _fixture_manifest(tmp_path)
+    config = _tiny_config()
+    freeze_path = tmp_path / "freeze.json"
+    report = run_ood_experiment(
+        str(root), manifest, config=config,
+        freeze_record_path=str(freeze_path),
+        progress=lambda *a: None)
+    assert report["schema"] == "flowforge-ood-experiment/1"
+    assert report["config_sha256"] == config_sha256(config)
+    assert report["manifest_sha256"] == manifest["manifest_sha256"]
+    assert report["freeze"]["recorded_before_test_ood_access"] is True
+    assert report["freeze"]["ood_access_count"] == 1
+    assert freeze_path.exists()
+    assert report["windows_per_split"] == {
+        "train": 72, "val": 24, "test": 24, "ood": 24}
+    for split_name in ("test", "ood"):
+        methods = report["splits"][split_name]["methods"]
+        assert set(methods) == {"ddpm", "vae", "chunk_copy"}
+        for row in methods.values():
+            lo, hi = row["mean_group_w1_ci"]
+            assert 0 <= lo <= hi
+            for labeling in ("regime_bins", "activity_bins",
+                             "volatility_bins", "spread_bins"):
+                assert row[labeling]
+            assert "tail_coverage" in row["memorization"]
+    # chunk-copy copies train windows: memorization ratio exactly 0
+    for split_name in ("test", "ood"):
+        mem = report["splits"][split_name]["methods"]["chunk_copy"][
+            "memorization"]
+        assert mem["memorization_ratio"] == pytest.approx(0.0)
+    # a second run under a changed config cannot re-issue the freeze
+    changed = _tiny_config()
+    changed["seed"] = 99
+    with pytest.raises(ValueError, match="re-issue"):
+        run_ood_experiment(str(root), manifest, config=changed,
+                           freeze_record_path=str(freeze_path),
+                           progress=lambda *a: None)
