@@ -1,0 +1,258 @@
+{
+  "arms": {
+    "real_only": {
+      "balanced_accuracy": 0.587331045591428,
+      "balanced_accuracy_ci": {
+        "ci": [
+          0.5433560536856159,
+          0.634965034965035
+        ],
+        "n_boot": 500,
+        "n_boot_dropped": 0,
+        "n_sessions": 6,
+        "point": 0.587331045591428,
+        "seed": 7
+      },
+      "brier": 0.2668361903443601,
+      "brier_ci": {
+        "ci": [
+          0.24453177236789594,
+          0.2924773578591717
+        ],
+        "n_boot": 500,
+        "n_boot_dropped": 0,
+        "n_sessions": 6,
+        "point": 0.2668361903443601,
+        "seed": 7
+      },
+      "n_real": 240,
+      "n_synthetic": 0,
+      "n_total": 240,
+      "train_prevalence": 0.525,
+      "tuning": {
+        "epochs": 300,
+        "model": "logistic",
+        "seed": 7
+      }
+    },
+    "real_plus_synthetic": {
+      "balanced_accuracy": 0.5928286294558442,
+      "balanced_accuracy_ci": {
+        "ci": [
+          0.5384454221663524,
+          0.6440559440559441
+        ],
+        "n_boot": 500,
+        "n_boot_dropped": 0,
+        "n_sessions": 6,
+        "point": 0.5928286294558442,
+        "seed": 7
+      },
+      "brier": 0.2389110727751285,
+      "brier_ci": {
+        "ci": [
+          0.2269800027113766,
+          0.25118458222370493
+        ],
+        "n_boot": 500,
+        "n_boot_dropped": 0,
+        "n_sessions": 6,
+        "point": 0.2389110727751285,
+        "seed": 7
+      },
+      "n_real": 120,
+      "n_synthetic": 120,
+      "n_total": 240,
+      "train_prevalence": 0.5958333333333333,
+      "tuning": {
+        "epochs": 300,
+        "model": "logistic",
+        "seed": 7
+      }
+    },
+    "synthetic_only": {
+      "balanced_accuracy": 0.5099446739967785,
+      "balanced_accuracy_ci": {
+        "ci": [
+          0.5009477647955454,
+          0.5192750890425308
+        ],
+        "n_boot": 500,
+        "n_boot_dropped": 0,
+        "n_sessions": 6,
+        "point": 0.5099446739967785,
+        "seed": 7
+      },
+      "brier": 0.24993865734294077,
+      "brier_ci": {
+        "ci": [
+          0.24124483507365466,
+          0.2578254973989305
+        ],
+        "n_boot": 500,
+        "n_boot_dropped": 0,
+        "n_sessions": 6,
+        "point": 0.24993865734294077,
+        "seed": 7
+      },
+      "n_real": 0,
+      "n_synthetic": 240,
+      "n_total": 240,
+      "train_prevalence": 0.6458333333333334,
+      "tuning": {
+        "epochs": 300,
+        "model": "logistic",
+        "seed": 7
+      }
+    }
+  },
+  "augmentation_harm": {
+    "brier_harm_rate": 0.0,
+    "definition": "share of unseen sessions where the mixed arm's Brier is strictly worse than real-only",
+    "n_unseen_sessions": 6,
+    "per_session": [
+      {
+        "balanced_accuracy_real_only": 0.6843434343434344,
+        "balanced_accuracy_real_plus_synthetic": 0.6919191919191919,
+        "brier_diff": -0.03360922409790326,
+        "brier_real_only": 0.24636954797529992,
+        "brier_real_plus_synthetic": 0.21276032387739666,
+        "n": 40,
+        "session": "fixture-13-0"
+      },
+      {
+        "balanced_accuracy_real_only": 0.6085858585858586,
+        "balanced_accuracy_real_plus_synthetic": 0.5454545454545454,
+        "brier_diff": -0.020031060667377143,
+        "brier_real_only": 0.2715336296180882,
+        "brier_real_plus_synthetic": 0.25150256895071105,
+        "n": 40,
+        "session": "fixture-13-1"
+      },
+      {
+        "balanced_accuracy_real_only": 0.56,
+        "balanced_accuracy_real_plus_synthetic": 0.6866666666666666,
+        "brier_diff": -0.002616611076840275,
+        "brier_real_only": 0.22212956485766977,
+        "brier_real_plus_synthetic": 0.2195129537808295,
+        "n": 40,
+        "session": "fixture-13-2"
+      },
+      {
+        "balanced_accuracy_real_only": 0.6145833333333333,
+        "balanced_accuracy_real_plus_synthetic": 0.5625,
+        "brier_diff": -0.008256574650969378,
+        "brier_real_only": 0.25652903787335424,
+        "brier_real_plus_synthetic": 0.24827246322238486,
+        "n": 40,
+        "session": "fixture-13-3"
+      },
+      {
+        "balanced_accuracy_real_only": 0.5363408521303258,
+        "balanced_accuracy_real_plus_synthetic": 0.5225563909774436,
+        "brier_diff": -0.06248887036184847,
+        "brier_real_only": 0.3153789455897983,
+        "brier_real_plus_synthetic": 0.2528900752279498,
+        "n": 40,
+        "session": "fixture-13-4"
+      },
+      {
+        "balanced_accuracy_real_only": 0.531328320802005,
+        "balanced_accuracy_real_plus_synthetic": 0.5488721804511278,
+        "brier_diff": -0.040548364560451355,
+        "brier_real_only": 0.28907641615195045,
+        "brier_real_plus_synthetic": 0.2485280515914991,
+        "n": 40,
+        "session": "fixture-13-5"
+      }
+    ]
+  },
+  "budget": {
+    "n_total_per_arm": 240,
+    "note": "every arm trains on the same total rows with identical tuning; the real pool available to all arms and to the generator is the same",
+    "real_fraction_mixed": 0.5,
+    "real_pool_n": 320,
+    "synthetic_pool_n": 320
+  },
+  "data_label": "fixture",
+  "fixture": {
+    "comparability": "fixture numbers only; not comparable to real-data numbers elsewhere in this repo",
+    "generator": "jittered resample of fixture train windows",
+    "train_sessions": 8,
+    "train_vol": 0.001,
+    "train_widen_prob": 0.75,
+    "unseen_sessions": 6,
+    "unseen_vol": 0.004,
+    "unseen_widen_prob": 0.6,
+    "windows_per_train_session": 40,
+    "windows_per_unseen_session": 40
+  },
+  "ood_conditioned_generation": {
+    "conditioning_match_rate": 0.5125,
+    "regime_definition": "lookback (feature-half) realized volatility above the real-train median",
+    "regimes": {
+      "high_vol": {
+        "feature_mean_w1": 0.005394433741569054,
+        "label_prevalence_gap": 0.10416666666666674,
+        "n_synthetic": 320,
+        "n_unseen_real": 240,
+        "synthetic_label_prevalence": 0.65,
+        "unseen_label_prevalence": 0.5458333333333333
+      },
+      "low_vol": {
+        "n_synthetic": 0,
+        "n_unseen_real": 0,
+        "synthetic_label_prevalence": null,
+        "unseen_label_prevalence": null
+      }
+    },
+    "vol_threshold": 0.0009766510522183525
+  },
+  "paired_diff_mixed_minus_real_only": {
+    "balanced_accuracy_diff": 0.005497583864416233,
+    "brier_diff": -0.027925117569231633,
+    "mixed_brier_session_bootstrap": {
+      "ci": [
+        0.2269800027113766,
+        0.25118458222370493
+      ],
+      "n_boot": 500,
+      "n_boot_dropped": 0,
+      "n_sessions": 6,
+      "point": 0.2389110727751285,
+      "seed": 7
+    }
+  },
+  "protocol": {
+    "claim_scope": "diagnostic of conditional structure under shift; no trading-outcome or causal claim",
+    "epochs": 300,
+    "n_boot": 500,
+    "seed": 7,
+    "thresholds_fit_on": "real train pool only"
+  },
+  "schema": "flowforge-augmentation-shift/1",
+  "split": {
+    "n_unseen": 240,
+    "session_disjoint": true,
+    "train_sessions": [
+      "fixture-11-0",
+      "fixture-11-1",
+      "fixture-11-2",
+      "fixture-11-3",
+      "fixture-11-4",
+      "fixture-11-5",
+      "fixture-11-6",
+      "fixture-11-7"
+    ],
+    "unseen_prevalence": 0.5458333333333333,
+    "unseen_sessions": [
+      "fixture-13-0",
+      "fixture-13-1",
+      "fixture-13-2",
+      "fixture-13-3",
+      "fixture-13-4",
+      "fixture-13-5"
+    ]
+  },
+  "task": "spread_widen_30s"
+}
