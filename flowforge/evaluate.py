@@ -1268,3 +1268,342 @@ def print_report(rep: dict) -> None:
               f"{st['worst_mean_w1']:.3f} | average coverage "
               f"{st['average_coverage']:.3f} | worst coverage "
               f"{st['worst_coverage']:.3f}")
+
+
+# ------------------------------------- augmentation under shift (FL5)
+
+AUGMENTATION_SHIFT_SCHEMA = "flowforge-augmentation-shift/1"
+
+
+def balanced_accuracy(y_true: np.ndarray, y_prob: np.ndarray,
+                      threshold: float = 0.5) -> float:
+    """Mean of true-positive and true-negative rates at `threshold`.
+
+    Returns nan when either class is absent, so a single-class
+    resample is visible rather than silently scored.
+    """
+    y = np.asarray(y_true, dtype=np.float64).ravel()
+    pred = (np.asarray(y_prob, dtype=np.float64).ravel()
+            >= threshold).astype(np.float64)
+    if y.sum() == 0 or y.sum() == len(y):
+        return float("nan")
+    tpr = float(pred[y == 1].mean())
+    tnr = float((1.0 - pred[y == 0]).mean())
+    return 0.5 * (tpr + tnr)
+
+
+def plan_augmentation_arms(budget: int,
+                           real_fraction: float = 0.5) -> dict:
+    """Fixed-size arm plan: every arm trains on exactly `budget` rows.
+
+    real_only uses `budget` real rows, synthetic_only uses `budget`
+    synthetic rows and zero real rows, and real_plus_synthetic mixes
+    the two at the same total. The real pool available to every arm
+    (and to the generator that produced the synthetic pool) is the
+    same; what varies is only the composition of the fixed-size
+    training set. This is enforced here, not left to callers.
+    """
+    if int(budget) <= 0:
+        raise ValueError("budget must be a positive row count")
+    if not 0.0 < float(real_fraction) < 1.0:
+        raise ValueError("real_fraction must lie strictly inside (0, 1)")
+    budget = int(budget)
+    n_real_mixed = int(round(budget * float(real_fraction)))
+    n_real_mixed = min(max(n_real_mixed, 1), budget - 1) \
+        if budget > 1 else 1
+    return {
+        "real_only": {"n_real": budget, "n_synthetic": 0,
+                      "n_total": budget},
+        "synthetic_only": {"n_real": 0, "n_synthetic": budget,
+                           "n_total": budget},
+        "real_plus_synthetic": {
+            "n_real": n_real_mixed,
+            "n_synthetic": budget - n_real_mixed,
+            "n_total": budget},
+    }
+
+
+def augmentation_harm_rate(brier_diffs: np.ndarray,
+                           margin: float = 0.0) -> float:
+    """Share of units where augmentation made Brier worse.
+
+    `brier_diffs` holds augmented minus real-only Brier per unit
+    (here: per unseen session). Harm is a diff strictly above
+    `margin`. Returns nan for no units.
+    """
+    d = np.asarray(brier_diffs, dtype=np.float64).ravel()
+    d = d[np.isfinite(d)]
+    if len(d) == 0:
+        return float("nan")
+    return float(np.mean(d > float(margin)))
+
+
+def session_bootstrap_ci(y_true: np.ndarray, y_prob: np.ndarray,
+                         session_ids: np.ndarray, metric,
+                         n_boot: int = 500, seed: int = 0) -> dict:
+    """Percentile CI resampling whole sessions with replacement.
+
+    Sessions (days) are the resampling unit, so within-session
+    dependence is preserved. Seeded and deterministic. Replicates
+    where the metric is nan (a single-class resample) are dropped
+    and counted.
+    """
+    y = np.asarray(y_true, dtype=np.float64).ravel()
+    p = np.asarray(y_prob, dtype=np.float64).ravel()
+    sessions = np.asarray(session_ids).ravel()
+    if not (len(y) == len(p) == len(sessions)):
+        raise ValueError("y, probabilities and session ids must align")
+    unique = list(dict.fromkeys(sessions.tolist()))
+    rows = {s: np.where(sessions == s)[0] for s in unique}
+    rng = np.random.default_rng(seed)
+    vals = []
+    for _ in range(int(n_boot)):
+        picked = rng.choice(len(unique), size=len(unique), replace=True)
+        idx = np.concatenate([rows[unique[i]] for i in picked])
+        v = float(metric(y[idx], p[idx]))
+        if np.isfinite(v):
+            vals.append(v)
+    arr = np.asarray(vals, dtype=np.float64)
+    return {
+        "point": float(metric(y, p)),
+        "ci": [float(np.quantile(arr, 0.025)),
+               float(np.quantile(arr, 0.975))] if len(arr)
+        else [float("nan"), float("nan")],
+        "n_sessions": int(len(unique)),
+        "n_boot": int(len(arr)),
+        "n_boot_dropped": int(int(n_boot) - len(arr)),
+        "seed": int(seed),
+    }
+
+
+def _lookback_vol(windows: np.ndarray) -> np.ndarray:
+    """Feature-half realized volatility per window (physical units)."""
+    from .tasks import FEATURE_END
+    j = FEATURE_NAMES.index("log_ret")
+    return np.asarray(windows, dtype=np.float64)[:, :FEATURE_END, j] \
+        .std(axis=1)
+
+
+def augmentation_shift_report(real_train: np.ndarray,
+                              synthetic: np.ndarray,
+                              unseen_real: np.ndarray,
+                              train_session_ids: np.ndarray,
+                              unseen_session_ids: np.ndarray,
+                              task: str = "spread_widen_30s",
+                              budget: int | None = None,
+                              real_fraction: float = 0.5,
+                              seed: int = 0, epochs: int = 300,
+                              n_boot: int = 500,
+                              data_label: str = "fixture",
+                              synthetic_conditioning: np.ndarray
+                              | None = None) -> dict:
+    """Does synthetic augmentation help a fixed task on unseen days?
+
+    All windows are in PHYSICAL units (see `inverse_transform`).
+    `real_train` is the real pool; `synthetic` is a pool generated
+    from that same real pool by any generator (DDPM, VAE, chunk-copy
+    or a declared fixture); `unseen_real` comes from sessions/days
+    disjoint from the training sessions, which is checked and
+    enforced. Three fixed-size arms (see `plan_augmentation_arms`)
+    train the same logistic model with identical tuning (seed,
+    epochs) on one preregistered utility task and are scored on the
+    unseen sessions: balanced accuracy and Brier, each with a
+    session bootstrap CI, paired differences against real-only, and
+    the per-session augmentation harm rate.
+
+    OOD-conditioned generation diagnostics split synthetic and unseen
+    real windows by lookback-volatility regime (threshold: median
+    feature-half volatility of the real train pool, fit on train
+    only) and compare feature means (W1), label prevalence and, when
+    `synthetic_conditioning` labels are supplied, how often a
+    synthetic window's derived regime matches its conditioning label.
+
+    This is a diagnostic of conditional structure under shift. It
+    makes no claim about trading outcomes and no causal claim:
+    sequences are observational and arms differ only in training-set
+    composition.
+    """
+    from .tasks import (brier_score, extract_features, fit_logistic_probs,
+                        fit_thresholds, task_labels)
+
+    real_train = np.asarray(real_train, dtype=np.float64)
+    synthetic = np.asarray(synthetic, dtype=np.float64)
+    unseen_real = np.asarray(unseen_real, dtype=np.float64)
+    train_sessions = np.asarray(train_session_ids).ravel()
+    unseen_sessions = np.asarray(unseen_session_ids).ravel()
+    if len(train_sessions) != len(real_train):
+        raise ValueError("train_session_ids must align with real_train")
+    if len(unseen_sessions) != len(unseen_real):
+        raise ValueError("unseen_session_ids must align with unseen_real")
+    overlap = sorted(set(train_sessions.tolist())
+                     & set(unseen_sessions.tolist()))
+    if overlap:
+        raise ValueError(
+            f"unseen sessions overlap training sessions: {overlap}; "
+            "the unseen split must be session-disjoint")
+    if budget is None:
+        budget = min(len(real_train), len(synthetic))
+    plan = plan_augmentation_arms(budget, real_fraction)
+    if budget > len(real_train) or budget > len(synthetic):
+        raise ValueError(
+            f"budget {budget} exceeds a pool (real {len(real_train)}, "
+            f"synthetic {len(synthetic)}); arms are never padded or "
+            "resampled to reach the budget")
+
+    thresholds = fit_thresholds(real_train)
+    feats = {"real": extract_features(real_train),
+             "synthetic": extract_features(synthetic),
+             "unseen": extract_features(unseen_real)}
+    labels = {"real": task_labels(real_train, thresholds)[task],
+              "synthetic": task_labels(synthetic, thresholds)[task],
+              "unseen": task_labels(unseen_real, thresholds)[task]}
+
+    # Nested seeded draws: the mixed arm's real rows are a subset of
+    # the real-only arm's rows (same for synthetic), so arm
+    # differences are composition, not a luckier draw.
+    rng = np.random.default_rng(seed)
+    real_idx = rng.permutation(len(real_train))[:budget]
+    syn_idx = rng.permutation(len(synthetic))[:budget]
+    arm_rows = {
+        "real_only": (feats["real"][real_idx], labels["real"][real_idx]),
+        "synthetic_only": (feats["synthetic"][syn_idx],
+                           labels["synthetic"][syn_idx]),
+        "real_plus_synthetic": (
+            np.vstack([feats["real"][real_idx[:plan["real_plus_synthetic"]["n_real"]]],
+                       feats["synthetic"][syn_idx[:plan["real_plus_synthetic"]["n_synthetic"]]]]),
+            np.concatenate([
+                labels["real"][real_idx[:plan["real_plus_synthetic"]["n_real"]]],
+                labels["synthetic"][syn_idx[:plan["real_plus_synthetic"]["n_synthetic"]]]])),
+    }
+    tuning = {"model": "logistic", "seed": int(seed),
+              "epochs": int(epochs)}
+    y_unseen = labels["unseen"]
+    arms: dict = {}
+    probs: dict = {}
+    for name, (x_arm, y_arm) in arm_rows.items():
+        p = fit_logistic_probs(x_arm, y_arm, feats["unseen"],
+                               seed=seed, epochs=epochs)
+        probs[name] = p
+        arms[name] = {
+            **plan[name],
+            "tuning": dict(tuning),
+            "train_prevalence": float(y_arm.mean()),
+            "balanced_accuracy": balanced_accuracy(y_unseen, p),
+            "brier": brier_score(y_unseen, p),
+            "balanced_accuracy_ci": session_bootstrap_ci(
+                y_unseen, p, unseen_sessions, balanced_accuracy,
+                n_boot=n_boot, seed=seed),
+            "brier_ci": session_bootstrap_ci(
+                y_unseen, p, unseen_sessions, brier_score,
+                n_boot=n_boot, seed=seed),
+        }
+
+    # Per-session harm: augmented (mixed) vs real-only, session by
+    # session, plus the paired session-bootstrap diff.
+    per_session = []
+    for s in dict.fromkeys(unseen_sessions.tolist()):
+        m = unseen_sessions == s
+        b_real = brier_score(y_unseen[m], probs["real_only"][m])
+        b_mixed = brier_score(y_unseen[m],
+                              probs["real_plus_synthetic"][m])
+        per_session.append({
+            "session": str(s), "n": int(m.sum()),
+            "brier_real_only": float(b_real),
+            "brier_real_plus_synthetic": float(b_mixed),
+            "brier_diff": float(b_mixed - b_real),
+            "balanced_accuracy_real_only":
+                balanced_accuracy(y_unseen[m], probs["real_only"][m]),
+            "balanced_accuracy_real_plus_synthetic":
+                balanced_accuracy(y_unseen[m],
+                                  probs["real_plus_synthetic"][m]),
+        })
+    diffs = np.array([r["brier_diff"] for r in per_session])
+    paired = session_bootstrap_ci(
+        y_unseen, probs["real_plus_synthetic"], unseen_sessions,
+        lambda yy, pp: float(np.mean((pp - yy) ** 2)),
+        n_boot=n_boot, seed=seed)
+
+    # OOD-conditioned generation diagnostics by lookback-vol regime.
+    vol_threshold = float(np.median(_lookback_vol(real_train)))
+    def regime_of(windows):
+        return np.where(_lookback_vol(windows) > vol_threshold,
+                        "high_vol", "low_vol")
+    syn_regime = regime_of(synthetic)
+    unseen_regime = regime_of(unseen_real)
+    regimes: dict = {}
+    for regime in ("low_vol", "high_vol"):
+        ms = syn_regime == regime
+        mu = unseen_regime == regime
+        row = {"n_synthetic": int(ms.sum()),
+               "n_unseen_real": int(mu.sum()),
+               "synthetic_label_prevalence":
+                   float(labels["synthetic"][ms].mean()) if ms.any()
+                   else float("nan"),
+               "unseen_label_prevalence":
+                   float(labels["unseen"][mu].mean()) if mu.any()
+                   else float("nan")}
+        if ms.any() and mu.any():
+            row["feature_mean_w1"] = float(np.mean([
+                wasserstein_1d(feats["synthetic"][ms, j],
+                               feats["unseen"][mu, j])
+                for j in range(feats["synthetic"].shape[1])]))
+            row["label_prevalence_gap"] = float(
+                row["synthetic_label_prevalence"]
+                - row["unseen_label_prevalence"])
+        regimes[regime] = row
+    conditioning_match = None
+    if synthetic_conditioning is not None:
+        cond = np.asarray(synthetic_conditioning).ravel()
+        if len(cond) != len(synthetic):
+            raise ValueError(
+                "synthetic_conditioning must align with synthetic")
+        conditioning_match = float(np.mean(cond == syn_regime))
+
+    return {
+        "schema": AUGMENTATION_SHIFT_SCHEMA,
+        "data_label": str(data_label),
+        "task": task,
+        "budget": {"n_total_per_arm": int(budget),
+                   "real_fraction_mixed": float(real_fraction),
+                   "real_pool_n": int(len(real_train)),
+                   "synthetic_pool_n": int(len(synthetic)),
+                   "note": ("every arm trains on the same total rows "
+                            "with identical tuning; the real pool "
+                            "available to all arms and to the "
+                            "generator is the same")},
+        "split": {
+            "train_sessions": sorted(set(train_sessions.tolist())),
+            "unseen_sessions": sorted(set(unseen_sessions.tolist())),
+            "session_disjoint": True,
+            "n_unseen": int(len(unseen_real)),
+            "unseen_prevalence": float(y_unseen.mean())},
+        "arms": arms,
+        "paired_diff_mixed_minus_real_only": {
+            "brier_diff": float(arms["real_plus_synthetic"]["brier"]
+                                - arms["real_only"]["brier"]),
+            "balanced_accuracy_diff": float(
+                arms["real_plus_synthetic"]["balanced_accuracy"]
+                - arms["real_only"]["balanced_accuracy"]),
+            "mixed_brier_session_bootstrap": paired},
+        "augmentation_harm": {
+            "definition": ("share of unseen sessions where the mixed "
+                           "arm's Brier is strictly worse than "
+                           "real-only"),
+            "brier_harm_rate": augmentation_harm_rate(diffs),
+            "n_unseen_sessions": int(len(per_session)),
+            "per_session": per_session},
+        "ood_conditioned_generation": {
+            "regime_definition": ("lookback (feature-half) realized "
+                                  "volatility above the real-train "
+                                  "median"),
+            "vol_threshold": vol_threshold,
+            "regimes": regimes,
+            "conditioning_match_rate": conditioning_match},
+        "protocol": {"seed": int(seed), "epochs": int(epochs),
+                     "n_boot": int(n_boot),
+                     "thresholds_fit_on": "real train pool only",
+                     "claim_scope": ("diagnostic of conditional "
+                                     "structure under shift; no "
+                                     "trading-outcome or causal "
+                                     "claim")},
+    }
