@@ -1,8 +1,15 @@
 """Tests for cheap temporal baselines (FL4)."""
 
 import numpy as np
+import pytest
 
-from flowforge.baselines import MovingBlockResampler, VARBaseline
+from flowforge.baselines import (
+    ConditionalARBaseline,
+    MovingBlockResampler,
+    RegimeMatchedChunkCopyBaseline,
+    VARBaseline,
+    segment_ids_from_windows,
+)
 
 
 def _synth_windows(n=200, seed=0):
@@ -62,3 +69,214 @@ def test_var_reproducible():
     g1, _ = var.generate(10, x, seed=5)
     g2, _ = var.generate(10, x, seed=5)
     assert np.array_equal(g1, g2)
+
+
+# --- Input validation: impossible or non-finite inputs fail fast with a
+# ValueError naming the parameter, instead of hanging or silently
+# degenerating (for example a NaN regime making every distance NaN, so
+# argmin copies the first block for every target). ---
+
+def _tiny_windows(n=8, length=3, features=2, seed=0):
+    rng = np.random.default_rng(seed)
+    return rng.normal(size=(n, length, features))
+
+
+def _tiny_regimes(n=8, width=2, seed=1):
+    rng = np.random.default_rng(seed)
+    return rng.normal(size=(n, width))
+
+
+def _fitted_baselines():
+    """One ready-to-generate instance of each baseline on tiny data."""
+    x = _tiny_windows()
+    regimes = _tiny_regimes()
+    return {
+        "moving_block": (
+            MovingBlockResampler(x, block_len=2),
+            lambda b, n: b.generate(n, seed=0),
+        ),
+        "var": (
+            VARBaseline(order=1, ridge=1.0).fit(x),
+            lambda b, n: b.generate(n, x, seed=0),
+        ),
+        "chunk_copy": (
+            RegimeMatchedChunkCopyBaseline(x, regimes, block_len=2),
+            lambda b, n: b.generate(n, regimes[:2], seed=0),
+        ),
+        "conditional_ar": (
+            ConditionalARBaseline(order=1, ridge=1.0).fit(x, regimes),
+            lambda b, n: b.generate(n, regimes[:2], seed=0),
+        ),
+    }
+
+
+@pytest.mark.parametrize("block_len", [0, -1, True, 2.5])
+def test_moving_block_rejects_bad_block_len_at_construction(block_len):
+    with pytest.raises(ValueError, match="^block_len must"):
+        MovingBlockResampler(_tiny_windows(), block_len=block_len)
+
+
+@pytest.mark.parametrize("block_len", [0, -1, True, 2.5])
+def test_chunk_copy_rejects_bad_block_len_at_construction(block_len):
+    with pytest.raises(ValueError, match="^block_len must"):
+        RegimeMatchedChunkCopyBaseline(
+            _tiny_windows(), _tiny_regimes(), block_len=block_len)
+
+
+@pytest.mark.parametrize("bad", [np.nan, np.inf, -np.inf])
+def test_chunk_copy_rejects_nonfinite_regimes_train(bad):
+    regimes = _tiny_regimes()
+    regimes[3, 1] = bad
+    with pytest.raises(ValueError, match="^regimes_train must"):
+        RegimeMatchedChunkCopyBaseline(_tiny_windows(), regimes, block_len=2)
+
+
+@pytest.mark.parametrize("bad", [np.nan, np.inf, -np.inf])
+def test_chunk_copy_rejects_nonfinite_regimes_target(bad):
+    baseline = RegimeMatchedChunkCopyBaseline(
+        _tiny_windows(), _tiny_regimes(), block_len=2)
+    target = _tiny_regimes(n=2)
+    target[0, 0] = bad
+    with pytest.raises(ValueError, match="^regimes_target must"):
+        baseline.generate(2, target, seed=0)
+
+
+@pytest.mark.parametrize("bad", [np.nan, np.inf])
+def test_conditional_ar_rejects_nonfinite_regimes(bad):
+    regimes = _tiny_regimes()
+    regimes[0, 0] = bad
+    with pytest.raises(ValueError, match="^regimes_train must"):
+        ConditionalARBaseline(order=1).fit(_tiny_windows(), regimes)
+    baseline = ConditionalARBaseline(order=1).fit(
+        _tiny_windows(), _tiny_regimes())
+    target = _tiny_regimes(n=2)
+    target[1, 1] = bad
+    with pytest.raises(ValueError, match="^regimes_target must"):
+        baseline.generate(2, target, seed=0)
+
+
+@pytest.mark.parametrize("width", [1, 3])
+def test_chunk_copy_rejects_regime_width_mismatch(width):
+    baseline = RegimeMatchedChunkCopyBaseline(
+        _tiny_windows(), _tiny_regimes(width=2), block_len=2)
+    with pytest.raises(ValueError, match="^regimes_target must"):
+        baseline.generate(2, _tiny_regimes(n=2, width=width), seed=0)
+
+
+@pytest.mark.parametrize("width", [1, 3])
+def test_conditional_ar_rejects_regime_width_mismatch(width):
+    baseline = ConditionalARBaseline(order=1).fit(
+        _tiny_windows(), _tiny_regimes(width=2))
+    with pytest.raises(ValueError, match="^regimes_target must"):
+        baseline.generate(2, _tiny_regimes(n=2, width=width), seed=0)
+
+
+@pytest.mark.parametrize("bad", [np.nan, np.inf, -np.inf])
+def test_all_baselines_reject_nonfinite_windows(bad):
+    x = _tiny_windows()
+    x[2, 1, 0] = bad
+    regimes = _tiny_regimes()
+    with pytest.raises(ValueError, match="^x_train must"):
+        MovingBlockResampler(x, block_len=2)
+    with pytest.raises(ValueError, match="^x_train must"):
+        RegimeMatchedChunkCopyBaseline(x, regimes, block_len=2)
+    with pytest.raises(ValueError, match="^x_train must"):
+        VARBaseline(order=1).fit(x)
+    with pytest.raises(ValueError, match="^x_train must"):
+        ConditionalARBaseline(order=1).fit(x, regimes)
+
+
+def test_baselines_reject_misshapen_windows():
+    regimes = _tiny_regimes()
+    for x in (np.zeros((8, 3)), np.zeros((0, 3, 2)), np.zeros((8, 0, 2))):
+        with pytest.raises(ValueError, match="^x_train must"):
+            MovingBlockResampler(x, block_len=2)
+        with pytest.raises(ValueError, match="^x_train must"):
+            VARBaseline(order=1).fit(x)
+        with pytest.raises(ValueError, match="^x_train must"):
+            ConditionalARBaseline(order=1).fit(x, regimes)
+
+
+@pytest.mark.parametrize("n", [0, -3, 2.5, True])
+@pytest.mark.parametrize("name", ["moving_block", "var", "chunk_copy",
+                                  "conditional_ar"])
+def test_generate_rejects_bad_n(name, n):
+    baseline, generate = _fitted_baselines()[name]
+    with pytest.raises(ValueError, match="^n must"):
+        generate(baseline, n)
+
+
+@pytest.mark.parametrize("order", [0, -1, 1.5, True])
+def test_var_and_conditional_ar_reject_bad_order(order):
+    with pytest.raises(ValueError, match="^order must"):
+        VARBaseline(order=order)
+    with pytest.raises(ValueError, match="^order must"):
+        ConditionalARBaseline(order=order)
+
+
+@pytest.mark.parametrize("ridge", [-1.0, np.nan, np.inf, True])
+def test_var_and_conditional_ar_reject_bad_ridge(ridge):
+    with pytest.raises(ValueError, match="^ridge must"):
+        VARBaseline(ridge=ridge)
+    with pytest.raises(ValueError, match="^ridge must"):
+        ConditionalARBaseline(ridge=ridge)
+
+
+def test_var_generate_rejects_window_shape_change_since_fit():
+    x = _tiny_windows()
+    var = VARBaseline(order=1).fit(x)
+    with pytest.raises(ValueError, match="^x_train must"):
+        var.generate(2, _tiny_windows(length=4), seed=0)
+    with pytest.raises(ValueError, match="^x_train must"):
+        var.generate(2, _tiny_windows(features=3), seed=0)
+    bad = _tiny_windows()
+    bad[0, 0, 0] = np.nan
+    with pytest.raises(ValueError, match="^x_train must"):
+        var.generate(2, bad, seed=0)
+
+
+def test_segment_ids_rejects_length_mismatch():
+    with pytest.raises(ValueError, match="session_ids"):
+        segment_ids_from_windows([0, 0, 0, 0], [0.0, 10.0, 20.0],
+                                 [60.0, 70.0, 80.0], stride=10)
+    with pytest.raises(ValueError, match="t_end"):
+        segment_ids_from_windows([0, 0, 0], [0.0, 10.0, 20.0],
+                                 [60.0, 70.0], stride=10)
+
+
+@pytest.mark.parametrize("stride", [0, -10, np.nan, np.inf, True])
+def test_segment_ids_rejects_bad_stride(stride):
+    with pytest.raises(ValueError, match="^stride must"):
+        segment_ids_from_windows([0, 0], [0.0, 10.0], [60.0, 70.0],
+                                 stride=stride)
+
+
+@pytest.mark.parametrize("bad", [np.nan, np.inf])
+def test_segment_ids_rejects_nonfinite_times(bad):
+    with pytest.raises(ValueError, match="^t_start must"):
+        segment_ids_from_windows([0, 0], [0.0, bad], [60.0, 70.0],
+                                 stride=10)
+    with pytest.raises(ValueError, match="^t_end must"):
+        segment_ids_from_windows([0, 0], [0.0, 10.0], [60.0, bad],
+                                 stride=10)
+
+
+def test_chunk_copy_valid_path_source_indices_pinned():
+    # Hand-computed: valid starts are 0..4 with start regimes 0,10,20,30,40.
+    # The target row advances by the number of windows copied so far, so
+    # the two blocks read target rows 0 and 2: 49 is closest to start 4
+    # and 1 is closest to start 0. Each block contributes two windows.
+    x = np.arange(12, dtype=np.float64).reshape(6, 2, 1)
+    regimes = np.array([[0.0], [10.0], [20.0], [30.0], [40.0], [50.0]])
+    baseline = RegimeMatchedChunkCopyBaseline(x, regimes, block_len=2)
+    gen, stats = baseline.generate(
+        4, np.array([[49.0], [0.0], [1.0], [0.0]]), seed=0)
+    assert stats["source_indices"] == [4, 5, 0, 1]
+    assert np.array_equal(gen, x[[4, 5, 0, 1]].astype(np.float32))
+
+
+def test_segment_ids_valid_path_pinned():
+    seg = segment_ids_from_windows(
+        [0, 0, 0, 1, 1], [0.0, 10.0, 100.0, 110.0, 120.0],
+        [60.0, 70.0, 160.0, 170.0, 180.0], stride=10)
+    assert seg.tolist() == [0, 0, 1, 2, 2]
