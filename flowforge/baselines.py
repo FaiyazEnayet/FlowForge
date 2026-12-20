@@ -32,6 +32,14 @@ came from, so the train-only origin of every output is checkable.
 All baselines report sampling latency and peak memory alongside quality
 metrics, so quality is always weighed against compute cost. None of
 them performs a neural function evaluation, so their NFE is 0.
+
+Inputs are validated up front: block lengths, orders, and generation
+counts must be positive integers, ridge penalties finite and
+non-negative, and window and regime arrays non-empty, correctly shaped,
+and finite, with target regimes matching the training regime width.
+Impossible or non-finite inputs raise a ValueError naming the
+parameter instead of hanging or silently degenerating, so a reported
+train-only source always means the matching actually happened.
 """
 
 from __future__ import annotations
@@ -43,6 +51,80 @@ import numpy as np
 
 from .data import N_FEATURES, WINDOW
 from .models import set_seed
+
+
+def _positive_int(name: str, value) -> int:
+    """A count-like parameter: a genuine positive integer.
+
+    Booleans and floats are rejected even when they look integral, so
+    block_len=0 can never send generation into a loop that extends by
+    nothing, and n=True can never silently mean one window.
+    """
+    if isinstance(value, bool) \
+            or not isinstance(value, (int, np.integer)) or value < 1:
+        raise ValueError(
+            f"{name} must be a positive integer, got {value!r}")
+    return int(value)
+
+
+def _finite_nonnegative(name: str, value):
+    """A penalty-like parameter: finite and non-negative."""
+    if isinstance(value, bool) or not isinstance(
+            value, (int, float, np.integer, np.floating)) \
+            or value < 0 \
+            or (isinstance(value, (float, np.floating))
+                and not np.isfinite(value)):
+        raise ValueError(
+            f"{name} must be a finite non-negative number, "
+            f"got {value!r}")
+    return value
+
+
+def _check_finite(name: str, arr: np.ndarray) -> None:
+    """Reject NaN/inf without forcing a float64 copy of a large array.
+
+    Integer arrays are finite by construction. Float arrays are
+    scanned in first-axis chunks in their own dtype.
+    """
+    if arr.dtype.kind != "f" or arr.size == 0:
+        return
+    per_row = max(1, arr.size // max(1, arr.shape[0]))
+    rows = max(1, (1 << 20) // per_row)
+    for start in range(0, arr.shape[0], rows):
+        if not np.isfinite(arr[start:start + rows]).all():
+            raise ValueError(f"{name} must contain only finite values")
+
+
+def _validate_windows(name: str, value) -> np.ndarray:
+    """Window arrays: non-empty 3-D numeric and finite, dtype kept."""
+    arr = np.asarray(value)
+    if arr.ndim != 3 or 0 in arr.shape or arr.dtype.kind not in "fiu":
+        raise ValueError(
+            f"{name} must be a non-empty 3-D numeric array of "
+            f"windows, got shape {arr.shape} and dtype {arr.dtype}")
+    _check_finite(name, arr)
+    return arr
+
+
+def _validate_regimes(name: str, value, width: int | None = None
+                      ) -> np.ndarray:
+    """Regime arrays: non-empty 2-D numeric and finite, as float64.
+
+    The width is generic (any width of at least 1), but a target array
+    must agree with the training width it is matched against, so a
+    narrower target can never broadcast silently across regime axes.
+    """
+    arr = np.asarray(value)
+    if arr.ndim != 2 or 0 in arr.shape or arr.dtype.kind not in "fiu":
+        raise ValueError(
+            f"{name} must be a non-empty 2-D numeric array of "
+            f"regimes, got shape {arr.shape} and dtype {arr.dtype}")
+    if width is not None and arr.shape[1] != width:
+        raise ValueError(
+            f"{name} must have regime width {width} to match "
+            f"regimes_train, got width {arr.shape[1]}")
+    _check_finite(name, arr)
+    return arr.astype(np.float64, copy=False)
 
 
 def _segment_keys(n: int, session_ids=None, segment_ids=None) -> np.ndarray:
@@ -80,9 +162,33 @@ def segment_ids_from_windows(session_ids, t_start, t_end,
     the start does not continue the stride, or when the window starts
     after the previous window ended (a recording gap separates them).
     """
+    if isinstance(stride, bool) or not isinstance(
+            stride, (int, float, np.integer, np.floating)) \
+            or stride <= 0 \
+            or (isinstance(stride, (float, np.floating))
+                and not np.isfinite(stride)):
+        raise ValueError(
+            f"stride must be a positive finite number, got {stride!r}")
     session_ids = np.asarray(session_ids)
-    t_start = np.asarray(t_start, dtype=np.float64)
-    t_end = np.asarray(t_end, dtype=np.float64)
+    if session_ids.ndim != 1:
+        raise ValueError(
+            f"session_ids must be a 1-D array, got shape "
+            f"{session_ids.shape}")
+    times = []
+    for name, value in (("t_start", t_start), ("t_end", t_end)):
+        arr = np.asarray(value)
+        if arr.ndim != 1 or arr.dtype.kind not in "fiu":
+            raise ValueError(
+                f"{name} must be a 1-D numeric array of window "
+                f"times, got shape {arr.shape} and dtype {arr.dtype}")
+        _check_finite(name, arr)
+        times.append(arr.astype(np.float64, copy=False))
+    t_start, t_end = times
+    if not len(session_ids) == len(t_start) == len(t_end):
+        raise ValueError(
+            f"session_ids, t_start and t_end must have equal "
+            f"lengths, got {len(session_ids)}, {len(t_start)} and "
+            f"{len(t_end)}")
     n = len(t_start)
     seg = np.zeros(n, dtype=np.int64)
     for i in range(1, n):
@@ -147,15 +253,17 @@ class MovingBlockResampler:
 
     def __init__(self, x_train: np.ndarray, block_len: int = 4,
                  session_ids=None, segment_ids=None):
-        self.x_train = np.asarray(x_train)
-        self.block_len = block_len
-        self.n = len(x_train)
+        self.block_len = _positive_int("block_len", block_len)
+        self.x_train = _validate_windows("x_train", x_train)
+        self.n = len(self.x_train)
         self.session_ids = session_ids
         self.segment_ids = segment_ids
         self.keys_ = _segment_keys(self.n, session_ids, segment_ids)
-        self.valid_starts_ = _valid_block_starts(self.keys_, block_len)
+        self.valid_starts_ = _valid_block_starts(self.keys_,
+                                                 self.block_len)
 
     def generate(self, n: int, seed: int = 0) -> tuple[np.ndarray, dict]:
+        n = _positive_int("n", n)
         if not self.valid_starts_:
             raise ValueError(
                 f"no segment holds a full block of {self.block_len} "
@@ -211,21 +319,26 @@ class VARBaseline:
     kind = "unconditional"
 
     def __init__(self, order: int = 2, ridge: float = 1.0):
-        self.order = order
-        self.ridge = ridge
+        self.order = _positive_int("order", order)
+        self.ridge = _finite_nonnegative("ridge", ridge)
         self.coef_ = None
         self.resid_cov_ = None
         self.dim_ = None
+        self.window_ = None
+        self.n_features_ = None
         self.fit_pair_indices_ = []
         self.n_lag_pairs_ = 0
         self._fit_keys = None
 
     def fit(self, x_train: np.ndarray, session_ids=None,
             segment_ids=None) -> "VARBaseline":
-        x = np.asarray(x_train, dtype=np.float64)
+        x = _validate_windows("x_train", x_train).astype(
+            np.float64, copy=False)
         n, L, F = x.shape
         d = L * F
         self.dim_ = d
+        self.window_ = L
+        self.n_features_ = F
         X = x.reshape(n, d)
         p = self.order
         keys = _segment_keys(n, session_ids, segment_ids)
@@ -253,10 +366,17 @@ class VARBaseline:
     def generate(self, n: int, x_train: np.ndarray,
                  seed: int = 0, session_ids=None,
                  segment_ids=None) -> tuple[np.ndarray, dict]:
+        n = _positive_int("n", n)
         assert self.coef_ is not None, "call fit() first"
+        x = _validate_windows("x_train", x_train)
+        if x.shape[1:] != (self.window_, self.n_features_):
+            raise ValueError(
+                f"x_train must have window/feature shape "
+                f"{(self.window_, self.n_features_)} matching the "
+                f"fitted windows, got {x.shape[1:]}")
+        x = x.astype(np.float64, copy=False)
         set_seed(seed)
         rng = np.random.default_rng(seed)
-        x = np.asarray(x_train, dtype=np.float64)
         d = self.dim_
         p = self.order
         if session_ids is None and segment_ids is None \
@@ -326,20 +446,22 @@ class RegimeMatchedChunkCopyBaseline:
 
     def __init__(self, x_train: np.ndarray, regimes_train: np.ndarray,
                  block_len: int = 4, session_ids=None, segment_ids=None):
-        self.x_train = np.asarray(x_train)
-        self.regimes_train = np.asarray(regimes_train, dtype=np.float64)
+        self.block_len = _positive_int("block_len", block_len)
+        self.x_train = _validate_windows("x_train", x_train)
+        self.regimes_train = _validate_regimes("regimes_train",
+                                               regimes_train)
         if len(self.regimes_train) != len(self.x_train):
             raise ValueError("regimes_train must match the window count")
-        self.block_len = block_len
         self.session_ids = session_ids
         self.segment_ids = segment_ids
         self.keys_ = _segment_keys(len(self.x_train), session_ids,
                                    segment_ids)
-        self.valid_starts_ = _valid_block_starts(self.keys_, block_len)
+        self.valid_starts_ = _valid_block_starts(self.keys_,
+                                                 self.block_len)
         if not self.valid_starts_:
             raise ValueError(
-                f"no segment holds a full block of {block_len} windows "
-                f"for chunk copying")
+                f"no segment holds a full block of {self.block_len} "
+                f"windows for chunk copying")
         self.regime_mean_ = self.regimes_train.mean(axis=0)
         self.regime_std_ = self.regimes_train.std(axis=0)
         self.regime_std_[self.regime_std_ < 1e-12] = 1.0
@@ -350,9 +472,10 @@ class RegimeMatchedChunkCopyBaseline:
 
     def generate(self, n: int, regimes_target: np.ndarray,
                  seed: int = 0) -> tuple[np.ndarray, dict]:
-        target = np.asarray(regimes_target, dtype=np.float64)
-        if len(target) == 0:
-            raise ValueError("regimes_target is empty")
+        n = _positive_int("n", n)
+        target = _validate_regimes(
+            "regimes_target", regimes_target,
+            width=self.regimes_train.shape[1])
         tz = (target - self.regime_mean_) / self.regime_std_
 
         def _draw():
@@ -404,20 +527,20 @@ class ConditionalARBaseline:
     kind = "conditional"
 
     def __init__(self, order: int = 1, ridge: float = 1.0):
-        if order < 1:
-            raise ValueError("order must be at least 1")
-        self.order = order
-        self.ridge = ridge
+        self.order = _positive_int("order", order)
+        self.ridge = _finite_nonnegative("ridge", ridge)
         self.coef_ = None
         self.first_coef_ = None
         self.resid_sqrt_ = None
         self.first_resid_sqrt_ = None
         self.n_transitions_ = 0
+        self.regime_width_ = None
 
     def fit(self, x_train: np.ndarray,
             regimes_train: np.ndarray) -> "ConditionalARBaseline":
-        x = np.asarray(x_train, dtype=np.float64)
-        regimes = np.asarray(regimes_train, dtype=np.float64)
+        x = _validate_windows("x_train", x_train).astype(
+            np.float64, copy=False)
+        regimes = _validate_regimes("regimes_train", regimes_train)
         n, L, F = x.shape
         if len(regimes) != n:
             raise ValueError("regimes_train must match the window count")
@@ -455,15 +578,16 @@ class ConditionalARBaseline:
         self.first_resid_sqrt_ = _psd_sqrt(cov0)
         self.n_features_ = F
         self.window_ = L
+        self.regime_width_ = R
         return self
 
     def generate(self, n: int, regimes_target: np.ndarray,
                  seed: int = 0) -> tuple[np.ndarray, dict]:
+        n = _positive_int("n", n)
         assert self.coef_ is not None, "call fit() first"
+        target = _validate_regimes("regimes_target", regimes_target,
+                                   width=self.regime_width_)
         rng = np.random.default_rng(seed)
-        target = np.asarray(regimes_target, dtype=np.float64)
-        if len(target) == 0:
-            raise ValueError("regimes_target is empty")
         F, L, p = self.n_features_, self.window_, self.order
 
         def _draw():
