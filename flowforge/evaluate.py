@@ -199,16 +199,29 @@ def constrain_imbalance(gen: np.ndarray, feature_mean: np.ndarray,
 # ------------------------------------------------------------- basic metrics
 
 def wasserstein_1d(a: np.ndarray, b: np.ndarray) -> float:
-    """1-Wasserstein distance between two 1D samples (sort-based)."""
+    """Exact 1-Wasserstein distance between two 1D samples.
+
+    The distance is the integral of the absolute gap between the two
+    empirical CDFs, evaluated exactly on the combined sorted grid:
+    both CDFs are constant between grid points, so the integral is
+    the sum of gap heights times grid spacings. This is exact for
+    any sample sizes, including unequal ones, and for equal sizes it
+    equals the mean absolute difference of the sorted samples, so
+    equal-size results are unchanged.
+
+    An empty sample or any non-finite value has no finite transport
+    cost, so those inputs return nan.
+    """
     a = np.sort(np.asarray(a, dtype=np.float64).ravel())
     b = np.sort(np.asarray(b, dtype=np.float64).ravel())
-    n = min(len(a), len(b))
-    if n == 0:
+    if len(a) == 0 or len(b) == 0:
         return float("nan")
-    # compare empirical quantiles on a common grid
-    qa = np.quantile(a, np.linspace(0, 1, n))
-    qb = np.quantile(b, np.linspace(0, 1, n))
-    return float(np.mean(np.abs(qa - qb)))
+    if not (np.isfinite(a).all() and np.isfinite(b).all()):
+        return float("nan")
+    grid = np.sort(np.concatenate([a, b]))
+    fa = np.searchsorted(a, grid, side="right") / len(a)
+    fb = np.searchsorted(b, grid, side="right") / len(b)
+    return float(np.sum(np.abs(fa[:-1] - fb[:-1]) * np.diff(grid)))
 
 
 def acf(x: np.ndarray, lag: int) -> float:

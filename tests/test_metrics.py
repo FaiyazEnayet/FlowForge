@@ -3,6 +3,8 @@
 Rule: if any of these fail, the metric is wrong, not the test.
 """
 
+import math
+
 import numpy as np
 
 from flowforge.data import FEATURE_NAMES
@@ -23,6 +25,65 @@ def test_wasserstein_shifted_normals():
     a = rng.normal(0, 1, size=20000)
     b = rng.normal(2, 1, size=20000)
     assert abs(wasserstein_1d(a, b) - 2.0) < 0.05
+
+
+def _cdf_oracle_w1(a, b):
+    """Exact W1 by integrating the gap between empirical CDFs."""
+    a = np.sort(np.asarray(a, dtype=np.float64).ravel())
+    b = np.sort(np.asarray(b, dtype=np.float64).ravel())
+    grid = np.sort(np.concatenate([a, b]))
+    fa = np.searchsorted(a, grid, side="right") / len(a)
+    fb = np.searchsorted(b, grid, side="right") / len(b)
+    return float(np.sum(np.abs(fa[:-1] - fb[:-1]) * np.diff(grid)))
+
+
+def test_wasserstein_unequal_sizes_known_answers():
+    # One third of the mass must travel from 10 to 0.
+    assert abs(wasserstein_1d([0.0, 0.0, 10.0], [0.0]) - 10.0 / 3.0) < 1e-12
+    assert abs(wasserstein_1d([0.0], [0.0, 0.0, 10.0]) - 10.0 / 3.0) < 1e-12
+    # Half the mass of {0, 100} sits at each end of 0..99; the exact
+    # transport cost is 25, not the 0.5 a two-point quantile grid reads.
+    assert abs(wasserstein_1d(np.arange(100.0), [0.0, 100.0]) - 25.0) < 1e-12
+    # A point mass against {1, 2, 3} pays the mean distance.
+    assert abs(wasserstein_1d([0.0], [1.0, 2.0, 3.0]) - 2.0) < 1e-12
+    # Identical distributions at different sizes are still zero apart.
+    assert wasserstein_1d([1.0, 1.0, 1.0], [1.0]) == 0.0
+
+
+def test_wasserstein_unequal_sizes_matches_cdf_oracle():
+    rng = np.random.default_rng(20261221)
+    for n, m in [(1, 7), (3, 250), (17, 5), (320, 240), (999, 1000)]:
+        a = rng.normal(0.0, 1.0, size=n)
+        b = rng.normal(0.4, 1.3, size=m)
+        assert abs(wasserstein_1d(a, b) - _cdf_oracle_w1(a, b)) < 1e-12
+        assert abs(wasserstein_1d(b, a) - _cdf_oracle_w1(a, b)) < 1e-12
+    # Heavy ties: integer-valued samples at unequal sizes.
+    for n, m in [(13, 40), (200, 77)]:
+        a = rng.integers(0, 4, size=n).astype(np.float64)
+        b = rng.integers(0, 5, size=m).astype(np.float64)
+        assert abs(wasserstein_1d(a, b) - _cdf_oracle_w1(a, b)) < 1e-12
+
+
+def test_wasserstein_equal_sizes_unchanged_pin():
+    # Equal-size headline numbers are pinned to the value the previous
+    # quantile-grid computation produced on this fixed fixture.
+    rng = np.random.default_rng(42)
+    a = rng.normal(size=1000)
+    b = rng.normal(0.3, 1.2, size=1000)
+    assert abs(wasserstein_1d(a, b) - 0.27634105962022526) < 1e-12
+    assert abs(wasserstein_1d([0.0, 1.0, 2.0, 3.0],
+                              [1.0, 2.0, 3.0, 4.0]) - 1.0) < 1e-12
+
+
+def test_wasserstein_empty_and_nonfinite_are_nan():
+    # Preserved behavior, now explicit: no sample or a non-finite value
+    # has no finite transport cost, so the metric reports nan.
+    assert math.isnan(wasserstein_1d([], [1.0]))
+    assert math.isnan(wasserstein_1d([1.0], []))
+    assert math.isnan(wasserstein_1d([], []))
+    assert math.isnan(wasserstein_1d([np.nan, 1.0], [1.0, 2.0]))
+    assert math.isnan(wasserstein_1d([1.0, 2.0], [np.inf]))
+    assert math.isnan(wasserstein_1d([-np.inf], [0.0]))
 
 
 def test_acf_ar1():
