@@ -185,6 +185,83 @@ def test_stage3_flowforge_10_part_1_tail_coverage_oracle_on_fixture():
         assert row["feature"] == FEATURE_NAMES[j]
 
 
+def test_tail_coverage_nan_generated_is_not_inside_the_band():
+    # Regression: NaN comparisons are False, so a generated set full
+    # of NaNs used to score an outside rate of exactly 0.0, better
+    # than the real data's own rate against its band.
+    real, _ = _fixture_windows()
+    gen = np.full_like(real, np.nan)
+    tc = tail_coverage(real, gen)
+    assert np.isnan(tc["mean_outside_rate"])
+    assert all(np.isnan(row["outside_rate"]) for row in tc["rows"])
+    # the real band and its reference rate are still well defined
+    assert all(np.isfinite(row["low"]) and np.isfinite(row["high"])
+               for row in tc["rows"])
+    assert np.isfinite(tc["real_outside_rate"])
+
+
+def test_tail_coverage_nan_real_has_no_band():
+    real, gen = _fixture_windows()
+    tc = tail_coverage(np.full_like(real, np.nan), gen)
+    assert np.isnan(tc["mean_outside_rate"])
+    assert np.isnan(tc["real_outside_rate"])
+    assert all(np.isnan(row["low"]) and np.isnan(row["high"])
+               and np.isnan(row["outside_rate"])
+               and np.isnan(row["real_outside_rate"])
+               for row in tc["rows"])
+
+
+def test_tail_coverage_one_nan_feature_poisons_only_its_row():
+    real, gen = _fixture_windows()
+    gen = gen.copy()
+    gen[0, 0, 0] = np.nan
+    tc = tail_coverage(real, gen)
+    assert np.isnan(tc["rows"][0]["outside_rate"])
+    assert all(np.isfinite(row["outside_rate"])
+               for row in tc["rows"][1:])
+    # the headline mean must not quietly average over the rest
+    assert np.isnan(tc["mean_outside_rate"])
+    assert np.isfinite(tc["real_outside_rate"])
+
+
+def test_tail_coverage_infinite_generated_counts_as_outside():
+    # Infinity has a position past either band edge, unlike NaN, so
+    # it keeps counting as outside exactly as before the NaN fix.
+    real, _ = _fixture_windows()
+    for value in (np.inf, -np.inf):
+        tc = tail_coverage(real, np.full_like(real, value))
+        assert tc["mean_outside_rate"] == 1.0
+
+
+@pytest.mark.parametrize("low,high", [
+    (0.99, 0.01),   # reversed band scored nearly everything outside
+    (0.5, 0.5),     # empty band
+    (-0.1, 0.99),
+    (0.01, 1.5),
+    (float("nan"), 0.99),
+    (0.01, float("inf")),
+    (True, 0.99),
+])
+def test_tail_coverage_refuses_impossible_bands(low, high):
+    real, gen = _fixture_windows()
+    with pytest.raises(ValueError, match="quantile"):
+        tail_coverage(real, gen, low=low, high=high)
+
+
+@pytest.mark.parametrize("bad", [
+    np.empty((0, WINDOW, N_FEATURES)),
+    np.empty((2, 0, N_FEATURES)),
+    np.empty((2, WINDOW, N_FEATURES + 1)),
+    np.empty((2, WINDOW)),
+])
+def test_tail_coverage_refuses_wrong_shapes(bad):
+    real, gen = _fixture_windows()
+    with pytest.raises(ValueError, match="non-empty"):
+        tail_coverage(bad, gen)
+    with pytest.raises(ValueError, match="non-empty"):
+        tail_coverage(real, bad)
+
+
 # ------------------------------------------- conditional scores oracle
 
 def test_stage3_flowforge_10_part_1_conditional_scores_match_study():

@@ -111,16 +111,59 @@ def tail_coverage(real: np.ndarray, gen: np.ndarray,
     generator that never reaches the tails scores near 0; one that
     overshoots them scores above the reference. Both directions are
     reported, so neither is silently rewarded.
+
+    NaN values have no position relative to the band, so they are
+    never counted as inside it: a feature whose generated values
+    contain any NaN reports a nan outside rate (and the mean over
+    features is nan with it), while a feature whose real values
+    contain any NaN has no band and reports nan for the band and
+    both rates. Infinite generated values do have a position, past
+    either edge, and count as outside exactly as before. Inputs
+    without NaNs are scored exactly as before. The quantile band
+    must satisfy 0 <= low < high <= 1; a reversed or empty band
+    raises instead of silently scoring nearly everything as outside.
     """
+    checked = []
+    for name, q in (("low", low), ("high", high)):
+        if isinstance(q, bool) or isinstance(q, str):
+            raise ValueError(
+                f"{name} quantile must be a finite number, got {q!r}")
+        try:
+            q = float(q)
+        except (TypeError, ValueError):
+            raise ValueError(
+                f"{name} quantile must be a finite number, "
+                f"got {q!r}") from None
+        if not np.isfinite(q):
+            raise ValueError(
+                f"{name} quantile must be a finite number, got {q!r}")
+        checked.append(q)
+    low, high = checked
+    if not 0.0 <= low < high <= 1.0:
+        raise ValueError(
+            f"quantile band must satisfy 0 <= low < high <= 1, "
+            f"got low={low!r}, high={high!r}")
+    real = np.asarray(real, dtype=np.float64)
+    gen = np.asarray(gen, dtype=np.float64)
+    for name, arr in (("real", real), ("gen", gen)):
+        if arr.ndim != 3 or arr.shape[2] != N_FEATURES \
+                or arr.size == 0:
+            raise ValueError(
+                f"{name} must be a non-empty (n_windows, window, "
+                f"{N_FEATURES}) array, got shape {arr.shape}")
     rows = []
     real_rates = []
     gen_rates = []
     for j, name in enumerate(FEATURE_NAMES):
-        r = np.asarray(real[:, :, j], dtype=np.float64).ravel()
-        g = np.asarray(gen[:, :, j], dtype=np.float64).ravel()
-        lo, hi = np.quantile(r, [low, high])
-        real_out = float(((r < lo) | (r > hi)).mean())
-        gen_out = float(((g < lo) | (g > hi)).mean())
+        r = real[:, :, j].ravel()
+        g = gen[:, :, j].ravel()
+        if np.isnan(r).any():
+            lo = hi = real_out = gen_out = float("nan")
+        else:
+            lo, hi = np.quantile(r, [low, high])
+            real_out = float(((r < lo) | (r > hi)).mean())
+            gen_out = float(((g < lo) | (g > hi)).mean()) \
+                if not np.isnan(g).any() else float("nan")
         real_rates.append(real_out)
         gen_rates.append(gen_out)
         rows.append({"feature": name,
