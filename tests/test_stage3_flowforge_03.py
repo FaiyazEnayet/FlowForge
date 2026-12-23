@@ -141,8 +141,11 @@ def test_stage3_flowforge_03_regime_matched_chunk_copy_train_only():
     assert stats["kind"] == "conditional"
     assert stats["train_only_source"] is True
     src = stats["source_indices"]
-    # first block must start at the exact regime match (window 3)
-    assert src[0] == 3 and src[1] == 4
+    # Each block stands in for target regimes (3, 9) and is matched
+    # row by row: start 6, regimes (6, 7), scores 3^2 + 2^2 = 13,
+    # beating the exact head match at start 3, regimes (3, 4),
+    # which scores 0 + 5^2 = 25 once its second row is counted.
+    assert src == [6, 7, 6, 7]
     for out, i in zip(gen, src):
         assert np.array_equal(out, x[i])
     for b in range(0, 4, 2):

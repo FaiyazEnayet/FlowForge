@@ -15,9 +15,9 @@ no neural-network assumptions:
     start. Captures linear temporal dynamics.
 
 (c) RegimeMatchedChunkCopyBaseline: nonparametric, conditional. For a
-    target regime, copies the training block whose starting regime is
-    closest. This is the honest conditional control: a conditional
-    generator must beat simply copying nearby real data.
+    run of target regimes, copies the training block whose regimes are
+    closest row by row. This is the honest conditional control: a
+    conditional generator must beat simply copying nearby real data.
 
 (d) ConditionalARBaseline: parametric, conditional, lightweight. A
     per-timestep vector autoregression inside each window, with the
@@ -432,14 +432,24 @@ class VARBaseline:
 
 class RegimeMatchedChunkCopyBaseline:
     """Nonparametric conditional baseline: copy the training block
-    whose regime best matches the target regime.
+    whose regimes best match the target regimes, row by row.
 
-    For each output block, the valid block start (inside one
-    session/segment, never wrapping) whose starting window's regime is
-    closest to the target regime, in train-standardized regime units,
-    is copied verbatim. Every output window is a real training window,
-    and the copied indices are reported, so the baseline is exactly as
-    strong as "just copy nearby real data" and nothing more.
+    Output row ``i`` is scored as conditioned on target regime
+    ``i`` (cycling through the targets when more windows are asked
+    for than targets supplied), so a copied block must match the
+    whole run of target regimes it will stand in for, not only its
+    first row. For each output block, every valid block start
+    (inside one session/segment, never wrapping) is scored by the
+    summed squared regime distance over the rows the block will
+    emit, in train-standardized regime units, and the best block
+    is copied verbatim. Matching only the block head would leave
+    the remaining rows of each block conditioned on regimes nobody
+    asked for, which understates the control a conditional
+    generator has to beat. Every output window is a real training
+    window, and the copied indices plus the mean row-aligned
+    regime distance actually achieved are reported, so the
+    baseline is exactly as strong as "just copy nearby real data"
+    and nothing more.
     """
 
     kind = "conditional"
@@ -465,9 +475,11 @@ class RegimeMatchedChunkCopyBaseline:
         self.regime_mean_ = self.regimes_train.mean(axis=0)
         self.regime_std_ = self.regimes_train.std(axis=0)
         self.regime_std_[self.regime_std_ < 1e-12] = 1.0
-        starts = np.asarray(self.valid_starts_)
-        self._start_regimes = (
-            (self.regimes_train[starts] - self.regime_mean_)
+        self._starts = np.asarray(self.valid_starts_)
+        # Standardized regime of every training window, so a block
+        # candidate can be scored on all of its rows, not its head.
+        self._regimes_z = (
+            (self.regimes_train - self.regime_mean_)
             / self.regime_std_)
 
     def generate(self, n: int, regimes_target: np.ndarray,
@@ -481,13 +493,27 @@ class RegimeMatchedChunkCopyBaseline:
         def _draw():
             idx: list[int] = []
             while len(idx) < n:
-                t = tz[len(idx) % len(tz)]
-                d2 = np.sum((self._start_regimes - t) ** 2, axis=1)
-                s = int(self.valid_starts_[int(np.argmin(d2))])
-                idx.extend(range(s, s + self.block_len))
-            return idx[:n]
+                # Rows this block will emit, and the target regime
+                # each emitted row stands in for (targets cycle).
+                emit = min(self.block_len, n - len(idx))
+                d2 = np.zeros(len(self._starts))
+                for k in range(emit):
+                    t = tz[(len(idx) + k) % len(tz)]
+                    d2 += np.sum(
+                        (self._regimes_z[self._starts + k] - t) ** 2,
+                        axis=1)
+                s = int(self._starts[int(np.argmin(d2))])
+                idx.extend(range(s, s + emit))
+            return idx
 
         source, dt, peak_mb = _timed(_draw)
+        # The match actually achieved, row by row, so a reader can
+        # see how close the copied regimes sit to the regimes each
+        # output row was conditioned on.
+        target_rows = tz[np.arange(n) % len(tz)]
+        regime_distance = np.sqrt(np.sum(
+            (self._regimes_z[np.asarray(source)] - target_rows) ** 2,
+            axis=1))
         gen = np.stack([self.x_train[i] for i in source]).astype(np.float32)
         stats = {
             "method": "regime_matched_chunk_copy",
@@ -501,6 +527,8 @@ class RegimeMatchedChunkCopyBaseline:
             "nfe_per_window": 0,
             "train_only_source": True,
             "source_indices": [int(i) for i in source],
+            "mean_regime_distance": float(regime_distance.mean()),
+            "max_regime_distance": float(regime_distance.max()),
         }
         if self.session_ids is not None:
             ses = np.asarray(self.session_ids)

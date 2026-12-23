@@ -262,17 +262,63 @@ def test_segment_ids_rejects_nonfinite_times(bad):
 
 
 def test_chunk_copy_valid_path_source_indices_pinned():
-    # Hand-computed: valid starts are 0..4 with start regimes 0,10,20,30,40.
-    # The target row advances by the number of windows copied so far, so
-    # the two blocks read target rows 0 and 2: 49 is closest to start 4
-    # and 1 is closest to start 0. Each block contributes two windows.
+    # Hand-computed with row-aligned scoring (the standardization
+    # scale cancels in one dimension). Block 1 stands in for target
+    # regimes (49, 0): start 2, regimes (20, 30), scores
+    # 29^2 + 30^2 = 1741, beating start 4, regimes (40, 50), at
+    # 9^2 + 50^2 = 2581, even though start 4 has the closer head.
+    # Block 2 stands in for (1, 0): start 0 scores 1^2 + 10^2 = 101.
     x = np.arange(12, dtype=np.float64).reshape(6, 2, 1)
     regimes = np.array([[0.0], [10.0], [20.0], [30.0], [40.0], [50.0]])
     baseline = RegimeMatchedChunkCopyBaseline(x, regimes, block_len=2)
     gen, stats = baseline.generate(
         4, np.array([[49.0], [0.0], [1.0], [0.0]]), seed=0)
-    assert stats["source_indices"] == [4, 5, 0, 1]
-    assert np.array_equal(gen, x[[4, 5, 0, 1]].astype(np.float32))
+    assert stats["source_indices"] == [2, 3, 0, 1]
+    assert np.array_equal(gen, x[[2, 3, 0, 1]].astype(np.float32))
+
+
+def test_chunk_copy_matches_every_row_not_only_the_block_head():
+    # Regression: matching used to score only the first window of a
+    # block, so a block whose head regime matched exactly but whose
+    # remaining rows sat far from their target regimes beat a block
+    # that matched every row. Here the head-only winner is start 0
+    # (regimes 0, 10, 10, 10 against targets 0, 0, 0, 0, a
+    # row-aligned RMS regime distance of 8.66 in raw units), while
+    # start 4 (0.1, 0.1, 0.1, 0.1) matches all four rows.
+    x = np.arange(24, dtype=np.float64).reshape(12, 2, 1)
+    regimes = np.array(
+        [[0.0], [10.0], [10.0], [10.0],
+         [0.1], [0.1], [0.1], [0.1],
+         [5.0], [5.0], [5.0], [5.0]])
+    baseline = RegimeMatchedChunkCopyBaseline(x, regimes, block_len=4)
+    gen, stats = baseline.generate(4, np.zeros((4, 1)), seed=0)
+    assert stats["source_indices"] == [4, 5, 6, 7]
+    assert np.array_equal(gen, x[[4, 5, 6, 7]].astype(np.float32))
+    # The achieved match is reported in standardized regime units:
+    # every copied regime is 0.1 from its target, and the train
+    # regime std is about 3.96, so the mean distance is about 0.025.
+    assert stats["mean_regime_distance"] == pytest.approx(
+        0.1 / regimes.std(), rel=1e-9)
+    assert stats["max_regime_distance"] == pytest.approx(
+        stats["mean_regime_distance"], rel=1e-9)
+
+
+def test_chunk_copy_partial_final_block_and_target_cycling():
+    # A final partial block is scored on the rows it emits, and
+    # targets cycle when more windows are requested than supplied.
+    x = np.arange(24, dtype=np.float64).reshape(12, 2, 1)
+    regimes = np.array(
+        [[0.0], [10.0], [10.0], [10.0],
+         [0.1], [0.1], [0.1], [0.1],
+         [5.0], [5.0], [5.0], [5.0]])
+    baseline = RegimeMatchedChunkCopyBaseline(x, regimes, block_len=4)
+    gen, stats = baseline.generate(5, np.zeros((4, 1)), seed=0)
+    assert gen.shape == (5, 2, 1)
+    # First block as above; the one emitted row of the second block
+    # stands in for target row 0 again and the exact head match at
+    # start 0 is now the right copy for that single row.
+    assert stats["source_indices"] == [4, 5, 6, 7, 0]
+    assert np.isfinite(stats["mean_regime_distance"])
 
 
 def test_segment_ids_valid_path_pinned():
