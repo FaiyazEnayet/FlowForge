@@ -391,27 +391,56 @@ def stratified_minibatch_indices(labels_1d, n_bins: int, batch_size: int,
     return batches
 
 
-def _nn_distances(a: np.ndarray, b: np.ndarray, seed: int,
-                  max_n: int = 400) -> tuple[np.ndarray, np.ndarray]:
+def _nearest_distances(query: np.ndarray, ref: np.ndarray,
+                       exclude_self: bool = False) -> np.ndarray:
+    """Exact distance from each query row to its nearest ref row.
+
+    Chunked over query rows with the squared-distance identity, so
+    the distance block stays small however many windows a stratum
+    holds, and the winning distance is recomputed directly so a
+    verbatim copy reads exactly 0 rather than cancellation noise.
+    With ``exclude_self`` the query and ref sets are the same rows
+    and each row's own zero distance is masked out. A single-row
+    ref set with ``exclude_self`` has no neighbour and reads inf.
+    """
+    q = np.asarray(query, dtype=np.float64).reshape(len(query), -1)
+    r = np.asarray(ref, dtype=np.float64).reshape(len(ref), -1)
+    r_sq = np.sum(r * r, axis=1)
+    best = np.empty(len(q))
+    for i in range(0, len(q), 128):
+        block = q[i:i + 128]
+        d2 = (np.sum(block * block, axis=1)[:, None] + r_sq[None, :]
+              - 2.0 * (block @ r.T))
+        if exclude_self:
+            rows = np.arange(len(block))
+            d2[rows, i + rows] = np.inf
+        nearest = np.argmin(d2, axis=1)
+        dist = np.linalg.norm(block - r[nearest], axis=1)
+        if exclude_self and len(r) == 1:
+            dist[:] = np.inf
+        best[i:i + 128] = dist
+    return best
+
+
+def _nn_distances(a: np.ndarray,
+                  b: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     """Nearest-neighbour distances between flattened window sets.
 
-    Subsamples each set to at most ``max_n`` rows with a fixed seed so
-    the report stays fast on thousands of windows. Returns
-    (a-to-b distances, b-to-b distances excluding self).
+    Exact over every row of both sets: (a-to-b distances, b-to-b
+    distances excluding self). An earlier version subsampled each
+    set to at most 400 rows, which made coverage depend on stratum
+    size rather than fidelity alone: with generated windows
+    identical to the real ones, a 2,000-window stratum reported
+    coverage 0.60 while a 300-window stratum reported 1.0, because
+    the subsampled real windows were rarely present in the
+    subsampled generated set. Larger strata were systematically
+    penalized, so worst-stratum comparisons across unequal strata
+    were biased. The chunked exact computation keeps memory
+    bounded without that bias, the same approach the OOD
+    memorization check already uses.
     """
-    rng = np.random.default_rng(seed)
-    af = np.asarray(a, dtype=np.float64).reshape(len(a), -1)
-    bf = np.asarray(b, dtype=np.float64).reshape(len(b), -1)
-    if len(af) > max_n:
-        af = af[rng.choice(len(af), max_n, replace=False)]
-    if len(bf) > max_n:
-        bf = bf[rng.choice(len(bf), max_n, replace=False)]
-    d2 = ((af[:, None, :] - bf[None, :, :]) ** 2).sum(axis=2)
-    a_to_b = np.sqrt(d2.min(axis=1))
-    d2_bb = ((bf[:, None, :] - bf[None, :, :]) ** 2).sum(axis=2)
-    np.fill_diagonal(d2_bb, np.inf)
-    b_to_b = np.sqrt(d2_bb.min(axis=1))
-    return a_to_b, b_to_b
+    return (_nearest_distances(a, b),
+            _nearest_distances(b, b, exclude_self=True))
 
 
 def stratified_report(real: np.ndarray, gen: np.ndarray,
@@ -439,8 +468,12 @@ def stratified_report(real: np.ndarray, gen: np.ndarray,
 
     ``average_*`` weights strata by their real window counts;
     ``worst_*`` is the worst stratum (highest W1, lowest coverage).
-    Any stratum below ``min_independent`` independent episodes in the
-    real set raises NotEnoughDataError instead of reporting.
+    Coverage and diversity use exact nearest-neighbour distances
+    over every window in the stratum, so they do not depend on
+    stratum size or on ``seed`` (kept for call compatibility; the
+    report is deterministic). Any stratum below
+    ``min_independent`` independent episodes in the real set
+    raises NotEnoughDataError instead of reporting.
     """
     from .evaluate import marginal_table
 
@@ -475,10 +508,9 @@ def stratified_report(real: np.ndarray, gen: np.ndarray,
                 f"report")
         mean_w1 = float(marginal_table(
             real[sel_r], gen[sel_g])["mean_w1"])
-        a_to_b, b_to_b = _nn_distances(real[sel_r], gen[sel_g],
-                                      seed=seed + b)
-        _, r_to_r = _nn_distances(real[sel_r], real[sel_r],
-                                  seed=seed + 1000 + b)
+        a_to_b, b_to_b = _nn_distances(real[sel_r], gen[sel_g])
+        r_to_r = _nearest_distances(real[sel_r], real[sel_r],
+                                    exclude_self=True)
         cover = float((a_to_b <= np.median(r_to_r)).mean())
         # Diversity: how spread out the generated windows are (their
         # own nearest-neighbour distances) against the real spread.
