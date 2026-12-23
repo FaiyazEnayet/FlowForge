@@ -427,3 +427,43 @@ def test_stage3_flowforge_07_full_report_strata_section_opt_in():
                        stratum_labels=labels)
     assert rep2["strata"]["average_mean_w1"] > 0
     assert rep2["strata"]["worst_stratum"] in (0, 1)
+
+
+def test_stratified_coverage_identical_windows_large_stratum():
+    # Regression: coverage used to subsample each set to 400 rows,
+    # so generated windows identical to the real ones reported
+    # coverage about 0.60 in a 2,000-window stratum and 1.0 in a
+    # 300-window stratum. Coverage must measure fidelity, not
+    # stratum size: identical windows cover exactly, at any size,
+    # and the diversity ratio is exactly 1.
+    rng = np.random.default_rng(0)
+    real = rng.normal(size=(900, 4, len(FEATURE_NAMES)))
+    labels = np.zeros(900, dtype=int)
+    rep = stratified_report(real, real.copy(), labels, labels)
+    assert rep["strata"][0]["coverage"] == 1.0
+    assert rep["strata"][0]["diversity_ratio"] == pytest.approx(1.0)
+    assert rep["average_coverage"] == 1.0
+    # The exact computation is deterministic: seed cannot move it.
+    rep2 = stratified_report(real, real.copy(), labels, labels,
+                             seed=123)
+    assert rep2["average_coverage"] == rep["average_coverage"]
+    assert rep2["diversity_ratio"] == rep["diversity_ratio"]
+
+
+def test_nn_distances_exact_against_brute_force():
+    from flowforge.strata import _nn_distances
+
+    rng = np.random.default_rng(1)
+    a = rng.normal(size=(37, 3, 5))
+    b = rng.normal(size=(53, 3, 5))
+    a_to_b, b_to_b = _nn_distances(a, b)
+    af = a.reshape(37, -1)
+    bf = b.reshape(53, -1)
+    d_ab = np.sqrt(((af[:, None, :] - bf[None, :, :]) ** 2).sum(2))
+    d_bb = np.sqrt(((bf[:, None, :] - bf[None, :, :]) ** 2).sum(2))
+    np.fill_diagonal(d_bb, np.inf)
+    np.testing.assert_allclose(a_to_b, d_ab.min(axis=1), rtol=1e-12)
+    np.testing.assert_allclose(b_to_b, d_bb.min(axis=1), rtol=1e-12)
+    # A verbatim copy reads exactly zero, not cancellation noise.
+    same, _ = _nn_distances(b, b)
+    assert np.all(same == 0.0)
