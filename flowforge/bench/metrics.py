@@ -60,38 +60,61 @@ def marginal_score(real, gen):
 
 
 def _acf(windows, idx, lag, absolute=False):
+    """(correlation, degenerate). A constant series has no defined
+    correlation; the numeric placeholder is 0.0 and degenerate is
+    True so callers record it instead of treating it as an
+    estimated zero dependence."""
     x = np.asarray(windows, dtype=np.float64)[:, :, idx]
     if absolute:
         x = np.abs(x)
     a = x[:, :-lag].ravel()
     b = x[:, lag:].ravel()
     if a.std() < 1e-12 or b.std() < 1e-12:
-        return 0.0
-    return float(np.corrcoef(a, b)[0, 1])
+        return 0.0, True
+    return float(np.corrcoef(a, b)[0, 1]), False
 
 
 def temporal_score(real, gen):
-    """Mean absolute ACF error over headline series and lags."""
-    errs, per = [], {}
+    """Mean absolute ACF error over headline series and lags.
+
+    Degenerate (constant-series) correlations are recorded in
+    per["degenerate_correlations"] with the side that collapsed;
+    score_windows marks a generated-side collapse against a
+    non-degenerate real series inestimable.
+    """
+    errs, per, degenerate = [], {}, []
     for name in ACF_SERIES:
         for absolute in (False, True) if name == "log_mid_return_bps" \
                 else (False,):
             label = f"abs_{name}" if absolute else name
             for lag in ACF_LAGS:
-                err = abs(_acf(real, IDX[name], lag, absolute)
-                          - _acf(gen, IDX[name], lag, absolute))
+                real_acf, real_deg = _acf(real, IDX[name], lag, absolute)
+                gen_acf, gen_deg = _acf(gen, IDX[name], lag, absolute)
+                err = abs(real_acf - gen_acf)
                 errs.append(err)
                 per[f"{label}_lag{lag}"] = err
+                if real_deg or gen_deg:
+                    degenerate.append({
+                        "series": label, "lag": lag,
+                        "real_degenerate": bool(real_deg),
+                        "generated_degenerate": bool(gen_deg)})
+    per["degenerate_correlations"] = degenerate
     return float(np.mean(errs)), per
 
 
 def _corr_pairs(windows, x_idx, y_idx, lag):
+    """(correlation, degenerate); see _acf for the convention."""
     x = np.asarray(windows, dtype=np.float64)
     a = x[:, :-lag, x_idx].ravel() if lag else x[:, :, x_idx].ravel()
     b = x[:, lag:, y_idx].ravel() if lag else x[:, :, y_idx].ravel()
     if a.std() < 1e-12 or b.std() < 1e-12:
-        return 0.0
-    return float(np.corrcoef(a, b)[0, 1])
+        return 0.0, True
+    return float(np.corrcoef(a, b)[0, 1]), False
+
+
+def _bin_bound(value):
+    """Strict-JSON bin bound: open ends are null, never Infinity."""
+    return None if not np.isfinite(value) else float(value)
 
 
 def conditional_score(real, gen):
@@ -103,8 +126,9 @@ def conditional_score(real, gen):
     qualifying seconds on either side, is recorded as missing
     support and score_windows marks the method inestimable, which
     makes it ineligible for the gate as a candidate. The numeric
-    component uses a deterministic lower bound, never a silent
-    zero: a missing tercile is charged the distance from the real
+    component uses a deterministic missing-support scoring
+    convention, never a silent zero: a missing tercile is charged
+    the distance from the real
     bin mean to the nearest occupied generated bin mean, and a
     missing responsiveness estimate is charged the full real
     response magnitude. Baselines such as frozen persistence, whose
@@ -130,14 +154,14 @@ def conditional_score(real, gen):
     for lo, hi, mask_r, mask_g in bin_rows:
         if mask_r.sum() == 0:
             missing.append({"component": "spread_by_vol_tercile",
-                            "bin": [float(lo), float(hi)],
+                            "bin": [_bin_bound(lo), _bin_bound(hi)],
                             "side": "real", "real_n": 0,
                             "gen_n": int(mask_g.sum())})
             continue
         real_mean = r[mask_r, IDX["spread_bps"]].mean()
         if mask_g.sum() == 0:
             missing.append({"component": "spread_by_vol_tercile",
-                            "bin": [float(lo), float(hi)],
+                            "bin": [_bin_bound(lo), _bin_bound(hi)],
                             "side": "generated",
                             "real_n": int(mask_r.sum()), "gen_n": 0})
             nearest = min(occupied_gen_means,
@@ -152,13 +176,19 @@ def conditional_score(real, gen):
     spread_err = float(np.mean(tercile_errs)) if tercile_errs \
         else float("nan")
 
-    lead_errs = []
+    lead_errs, degenerate = [], []
     for x_name, lag in (("imbalance5", 1), ("signed_volume_ratio", 0),
                         ("signed_volume_ratio", 1)):
-        lead_errs.append(abs(
-            _corr_pairs(real, IDX[x_name], IDX["log_mid_return_bps"], lag)
-            - _corr_pairs(gen, IDX[x_name], IDX["log_mid_return_bps"],
-                          lag)))
+        real_corr, real_deg = _corr_pairs(
+            real, IDX[x_name], IDX["log_mid_return_bps"], lag)
+        gen_corr, gen_deg = _corr_pairs(
+            gen, IDX[x_name], IDX["log_mid_return_bps"], lag)
+        lead_errs.append(abs(real_corr - gen_corr))
+        if real_deg or gen_deg:
+            degenerate.append({
+                "series": x_name, "lag": lag,
+                "real_degenerate": bool(real_deg),
+                "generated_degenerate": bool(gen_deg)})
 
     def response(windows, threshold):
         x = np.asarray(windows, dtype=np.float64)
@@ -182,8 +212,8 @@ def conditional_score(real, gen):
                         "side": "real" if resp_r is None else "generated",
                         "real_n": n_r, "gen_n": n_g,
                         "min_obs": MIN_RESPONSE_OBS})
-        # Lower bound: absent generated response is charged the
-        # full real response magnitude, never scored as zero error.
+        # Scoring convention: absent generated response is charged
+        # the full real response magnitude, never scored as zero.
         resp_err = (abs(resp_r) / ret_scale if resp_r is not None
                     else float("nan"))
     else:
@@ -192,6 +222,7 @@ def conditional_score(real, gen):
            "lead_correlations": float(np.mean(lead_errs)),
            "responsiveness_proxy": float(resp_err),
            "missing_support": missing,
+           "degenerate_correlations": degenerate,
            "tercile_edges": [float(e) for e in edges]}
     values = [per["spread_by_vol_tercile"], per["lead_correlations"],
               per["responsiveness_proxy"]]
@@ -255,7 +286,7 @@ def physical_consistency(gen):
     zero_vol = g[:, IDX["log_trade_volume"]] == 0
     zero_signed = g[:, IDX["signed_volume_ratio"]] == 0
     out["zero_trade_inconsistency_rate"] = float(np.mean(
-        zero_count != zero_vol | (zero_count & ~zero_signed)))
+        (zero_count != zero_vol) | (zero_count & ~zero_signed)))
     return out
 
 
@@ -334,11 +365,21 @@ def score_windows(real, gen):
     temporal, temporal_per = temporal_score(real, gen)
     conditional, conditional_per = conditional_score(real, gen)
     reasons = []
-    if not conditional_per.get("estimable", True):
+    if conditional_per.get("estimable") is not True:
         reasons.append("conditional diagnostic missing generated "
                        "support recorded in detail; numeric "
-                       "composite is a lower bound and the method "
-                       "is gate-ineligible as a candidate")
+                       "composite follows the registered "
+                       "missing-support scoring convention and the "
+                       "method is gate-ineligible as a candidate")
+    collapsed = [
+        d for d in temporal_per.get("degenerate_correlations", [])
+        + conditional_per.get("degenerate_correlations", [])
+        if d["generated_degenerate"] and not d["real_degenerate"]]
+    if collapsed:
+        reasons.append(
+            "generated series degenerate (constant) where the real "
+            f"series is not: {collapsed}; placeholder zero "
+            "correlations are not estimates")
     composite = float(np.mean([marginal, temporal, conditional,
                                validity]))
     return {

@@ -55,8 +55,8 @@ both tracks race under identical conditions.
 
 ## 5. Bake-off runs
 
-    python -m flowforge.depth_models train --arch flow --cache-dir depth-cache --out runs/flow-seed0
-    python -m flowforge.depth_models train --arch transformer --cache-dir depth-cache --out runs/transformer-seed0
+    python -m flowforge.depth_models train --arch flow --cache-dir depth-cache --manifest depth-cache/split-manifest.json --out runs/flow-seed0
+    python -m flowforge.depth_models train --arch transformer --cache-dir depth-cache --manifest depth-cache/split-manifest.json --out runs/transformer-seed0
 
 Defaults are the frozen bake-off budget: 8000 steps, batch 64,
 evaluation every 1000 steps on all validation windows per symbol,
@@ -64,36 +64,56 @@ early stop after 4 stale evaluations, hard cap 300 minutes per
 track. Heartbeat lines print at every evaluation. Checkpoints save
 atomically every 15 minutes, newest two kept, plus last.pt (the
 resumable continuation state) and best.pt (model selection only).
-Each run directory carries registry.jsonl and an immutable
-experiment id derived from config, data fingerprints, and protocol
-revisions; a different experiment cannot overwrite a completed run.
+Official training requires the split manifest alongside the cache;
+manifest-free loading is exploratory only and cannot enter the
+gate. Each run directory carries registry.jsonl plus lineage,
+experiment, and attempt ids: the experiment id covers the full
+config including budget and evaluation schedule, so 8k, 20k, and
+40k runs never share an identity. A fresh run into a nonempty
+output directory is rejected. Only an explicitly estimable
+evaluation with finite components can become best.pt; ineligible
+evaluations are recorded with reasons and count toward patience.
+A run with no eligible checkpoint ends with status
+no_eligible_checkpoint and no best.pt.
 
 Before training, run the strict preflight and stop if it fails:
 
-    python -m flowforge.bench preflight --manifest depth-cache/split-manifest.json --cache-dir depth-cache
+    python -m flowforge.bench preflight --manifest depth-cache/split-manifest.json --cache-dir depth-cache --expected-manifest-sha256 <hash-from-bundle> --baseline-report examples/depth_benchmark_val_results.json
 
 If power cuts or the run stops, resume from last.pt, never best.pt:
 
     ls runs/flow-seed0
-    python -m flowforge.depth_models train --arch flow --cache-dir depth-cache --out runs/flow-seed0 --resume runs/flow-seed0/last.pt
+    python -m flowforge.depth_models train --arch flow --cache-dir depth-cache --manifest depth-cache/split-manifest.json --out runs/flow-seed0 --resume runs/flow-seed0/last.pt
 
 Resume restores model, optimizer, batcher and torch RNG, AMP
 scaler, early-stopping state, and elapsed budget, and rejects
-changed data, architecture, seed, or hyperparameters. Only budget
-extensions (steps, minutes, patience, eval and checkpoint cadence)
-may change.
+changed lineage (data, architecture, seed, precision, source, or
+lineage hyperparameters). Budget or schedule extensions (steps,
+minutes, patience, eval and checkpoint cadence) create a new
+experiment id under the same lineage, recorded as a parent
+relationship in the registry.
+
+CUDA resume warning: generator states are converted to CPU byte
+tensors on restore and checkpoints load to CPU first, but the
+interrupted-GPU-run path has not yet been verified on the RTX
+3070 with AMP enabled. Until that on-PC check passes, discard
+interrupted GPU runs and restart them from their original seeds;
+do not include resumed GPU results in the primary campaign.
 
 ## 6. Generate and score
 
-    python -m flowforge.depth_models generate --checkpoint runs/flow-seed0/best.pt --cache-dir depth-cache --out runs/gen-flow.npz
-    python -m flowforge.depth_models generate --checkpoint runs/transformer-seed0/best.pt --cache-dir depth-cache --out runs/gen-transformer.npz
+    python -m flowforge.depth_models generate --checkpoint runs/flow-seed0/best.pt --cache-dir depth-cache --manifest depth-cache/split-manifest.json --out runs/gen-flow.npz
+    python -m flowforge.depth_models generate --checkpoint runs/transformer-seed0/best.pt --cache-dir depth-cache --manifest depth-cache/split-manifest.json --out runs/gen-transformer.npz
     python -m flowforge.bench --data-root . --manifest depth-cache/split-manifest.json --split val --cache-dir depth-cache --synthetic-npz runs/gen-flow.npz --official --out runs/report-flow.json --md runs/leaderboard-flow.md
     python -m flowforge.bench --data-root . --manifest depth-cache/split-manifest.json --split val --cache-dir depth-cache --synthetic-npz runs/gen-transformer.npz --official --out runs/report-transformer.json --md runs/leaderboard-transformer.md
 
-Generation writes a provenance sidecar beside each npz
-(gen-flow.npz.manifest.json). Official scoring verifies it against
-the scored population and conditioning and rejects unpaired
-arrays.
+Generation first verifies the checkpoint training, validation,
+and normalizer fingerprints against the supplied data, then writes
+a provenance sidecar beside each npz (gen-flow.npz.manifest.json)
+binding the stored arrays by digest to the checkpoint, experiment,
+sampling seed, population, and conditioning. Official scoring
+recomputes the digests and rejects reordered or modified arrays,
+incomplete sidecars, fixture exports, and tiled conditioning.
 
 ## 7. Send back
 

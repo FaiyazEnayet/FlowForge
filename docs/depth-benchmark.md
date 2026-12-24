@@ -120,11 +120,15 @@ Missing-support policy: a volatility tercile with real support but
 no generated support, or a responsiveness estimate with fewer than
 10 qualifying seconds on either side, is recorded as missing
 support and marks the method inestimable and ineligible for the
-gate as a candidate. The numeric component is a deterministic
-lower bound, never a silent zero: a missing tercile is charged the
-distance to the nearest occupied generated bin mean, and a missing
-responsiveness estimate is charged the full real response
-magnitude. Frozen persistence, whose missing support is
+gate as a candidate. The numeric component follows a deterministic
+missing-support scoring convention, never a silent zero: a missing
+tercile is charged the distance to the nearest occupied generated
+bin mean, and a missing responsiveness estimate is charged the full
+real response magnitude. The convention is a registered imputed
+discrepancy, not a proven mathematical bound. Degenerate
+constant-series correlations are recorded explicitly; a generated
+series that collapses where the real series does not is
+inestimable. Frozen persistence, whose missing support is
 definitional, therefore keeps a numeric composite for comparison
 while remaining flagged. Tied tercile edges collapse bins
 deterministically and are recorded. Nonfinite generated values
@@ -180,8 +184,17 @@ secondary comparator and is never substituted after results arrive.
 The gate is implemented in flowforge/bench/gate.py as an auditable
 decision object (per asset and pooled, every criterion with value,
 comparator, and threshold), rejects oracle and diagnostic methods
-categorically, and requires identical comparison identity.
-Checkpoint selection evaluates all validation windows by default.
+categorically, and requires complete matched comparison identity:
+manifest hash, validation split, registered metric and extraction
+revisions, identical ordered window populations, and identical
+conditioning hashes for both registered symbols. Missing identity
+never passes, exploratory candidate scores are rejected, estimable
+flags are required explicitly, retrieval and chunk-copy must
+themselves be estimable, and seed aggregation enforces the
+registered seed panel exactly. Checkpoint selection evaluates all
+validation windows per symbol by default, and only an estimable
+evaluation with finite components can become the selected
+checkpoint.
 If neither track clears the gate inside the bake-off budget,
 neither scales, and the null is reported with the same prominence
 as a win.
@@ -193,18 +206,42 @@ as a win.
         --cache-dir /tmp/depth-cache \
         --out report.json --md leaderboard.md
 
-Outputs are aggregate scores and counts only. The causal feature
-cache (train-w60-causal.npz, val-w60-causal.npz) is a local
-convenience outside the repo; delete it to force re-extraction.
-Caches without provenance, or with mismatched manifest, split,
-schema, revision, session list, or digests, are rejected.
+Outputs are aggregate scores and counts only, serialized as
+strict JSON (non-finite values are null with reason fields, never
+bare Infinity or NaN tokens). The causal feature cache
+(train-w60-causal.npz, val-w60-causal.npz) is a local convenience
+outside the repo; delete it to force re-extraction. Cache
+validation is fail-closed and shared by every loader: the expected
+array set is determined independently of the cache, the digest
+mapping must cover it exactly, undeclared arrays are rejected,
+session references must be in bounds and belong to the symbol,
+history and target timing must be exact, window identities must
+be unique, and reconciliation totals must agree with the arrays.
+Official training and export require the split manifest alongside
+the cache; manifest-free loading is explicitly exploratory only.
+
+Official synthetic scoring requires the complete versioned sidecar
+written at export, recomputes per-symbol array digests in stored
+dtype, and rejects reordered or modified arrays, missing
+checkpoint or experiment identity, fixture exports, and tiled
+conditioning. The report preserves the actual sampling seed from
+the sidecar. Scoring the sealed test split additionally requires
+a frozen confirmation authorization artifact naming the manifest
+hash and protocol revisions, checked before any test recording or
+cache is loaded.
 
 Before official training or scoring, run the strict preflight:
 
     python -m flowforge.bench preflight \
-        --manifest split-manifest.json --cache-dir depth-cache
+        --manifest split-manifest.json --cache-dir depth-cache \
+        --expected-manifest-sha256 <hash> \
+        --baseline-report examples/depth_benchmark_val_results.json
 
-It verifies manifest integrity, split disjointness, cache
-provenance and digests, protocol revisions, baseline identities,
-and the test seal without reading any test cache or recording, and
-fails closed on any violated invariant.
+Every check is a measurable assertion: manifest integrity and
+frozen-hash match, split and test-partition metadata disjointness,
+cache provenance with complete digests, required symbol sets,
+window reconciliation, registered protocol hash, baseline report
+identity bound to the validation population and conditioning, and
+storage headroom. It establishes that this command did not read
+test recordings; historical non-access needs an access policy and
+logs and is not claimed. Missing external anchors fail closed.

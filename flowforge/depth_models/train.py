@@ -20,17 +20,21 @@ evaluation and checkpoint.
 from __future__ import annotations
 
 import argparse
+import glob
 import hashlib
 import json
 import os
 import time
+import uuid
 
 import numpy as np
 import torch
 
-from ..bench.data import canonical_json_sha256
+from ..bench.data import (EXTRACTION_REVISION, array_digest,
+                          canonical_json_sha256)
 from ..bench.metrics import METRIC_REVISION, projection_report, \
     score_windows
+from ..bench.strict_json import dumps_strict
 from .data import (SYMBOLS, Normalizer, WindowBatcher, fixture_windows,
                    load_train_val, normalizer_fingerprint,
                    physical_projection, split_fingerprint, split_regimes,
@@ -76,8 +80,8 @@ def prune_checkpoints(out_dir, keep=2):
 def heartbeat(out_dir, record):
     record = {"time": time.strftime("%Y-%m-%dT%H:%M:%S"), **record}
     with open(os.path.join(out_dir, "heartbeat.jsonl"), "a") as fh:
-        fh.write(json.dumps(record) + "\n")
-    print(json.dumps(record), flush=True)
+        fh.write(dumps_strict(record) + "\n")
+    print(dumps_strict(record), flush=True)
 
 
 @torch.no_grad()
@@ -95,21 +99,23 @@ def generate_windows(model, batcher, normalizer, n_per_symbol, seed,
     model.eval()
     out = {}
     for sid, symbol in enumerate(batcher.symbols):
+        n_symbol = (n_per_symbol[symbol]
+                    if isinstance(n_per_symbol, dict) else n_per_symbol)
         if regimes_by_symbol is not None:
             raw_regimes = np.asarray(regimes_by_symbol[symbol],
                                      dtype=np.float64)
-            reps = int(np.ceil(n_per_symbol / len(raw_regimes)))
-            raw_regimes = np.tile(raw_regimes, (reps, 1))[:n_per_symbol]
+            reps = int(np.ceil(n_symbol / len(raw_regimes)))
+            raw_regimes = np.tile(raw_regimes, (reps, 1))[:n_symbol]
             regimes = normalizer.transform_regime(raw_regimes)
         else:
-            regimes = batcher.sample_regimes(symbol, n_per_symbol,
+            regimes = batcher.sample_regimes(symbol, n_symbol,
                                              seed + sid)
         regime_t = torch.as_tensor(regimes, device=device)
-        symbol_t = torch.full((n_per_symbol,), sid, dtype=torch.long,
+        symbol_t = torch.full((n_symbol,), sid, dtype=torch.long,
                               device=device)
         gen = torch.Generator(device=device).manual_seed(seed + 100 + sid)
         chunks = []
-        for start in range(0, n_per_symbol, 256):
+        for start in range(0, n_symbol, 256):
             r = regime_t[start:start + 256]
             s = symbol_t[start:start + 256]
             if model.arch == "flow":
@@ -125,44 +131,120 @@ def generate_windows(model, batcher, normalizer, n_per_symbol, seed,
 
 
 def evaluate(model, batcher, normalizer, val_split, cfg, device):
+    """Validation scores per symbol on each symbol's population.
+
+    eval_windows=0 evaluates every validation window of every
+    symbol. A positive cap applies per symbol (min(cap, available)
+    each); symbols are never truncated to the smaller population.
+    """
     val_windows = split_windows(val_split)
     val_regimes = split_regimes(val_split)
-    available = min(len(v) for v in val_windows.values())
-    requested = cfg.get("eval_windows") or available
-    n = min(requested, available)
+    requested = cfg.get("eval_windows") or 0
+    counts = {symbol: (len(windows) if not requested
+                       else min(requested, len(windows)))
+              for symbol, windows in val_windows.items()}
     gen = generate_windows(
-        model, batcher, normalizer, n, seed=cfg["seed"] + 777,
+        model, batcher, normalizer, counts, seed=cfg["seed"] + 777,
         device=device, gen_steps=cfg["gen_steps"],
-        regimes_by_symbol={s: r[:n] for s, r in val_regimes.items()})
-    scores = {symbol: score_windows(val_windows[symbol][:n], gen[symbol])
+        regimes_by_symbol={s: r[:counts[s]]
+                           for s, r in val_regimes.items()})
+    scores = {symbol: score_windows(val_windows[symbol][:counts[symbol]],
+                                    gen[symbol])
               for symbol in val_windows}
     composite = float(np.mean([s["composite"] for s in scores.values()]))
     return composite, scores
 
 
-# Config keys a resume may change (budget extensions). Everything
-# else defines the experiment and must match the checkpoint exactly.
+def evaluation_eligible(scores):
+    """(eligible, reasons): a checkpoint may become best only when
+    every registered asset is explicitly estimable with finite
+    components. An inestimable lower composite never wins."""
+    reasons = []
+    for symbol, score in sorted(scores.items()):
+        if score.get("estimable") is not True:
+            reasons.append(
+                f"{symbol} inestimable: "
+                + "; ".join(score.get("inestimable_reasons", [])
+                            or ["estimable flag missing or False"]))
+        for key in ("composite", "marginal", "temporal",
+                    "conditional", "validity"):
+            value = score.get(key)
+            if not isinstance(value, (int, float)) \
+                    or not np.isfinite(value):
+                reasons.append(f"{symbol} {key} is not finite")
+    return not reasons, reasons
+
+
+# Config keys a resume may change as an explicit budget or
+# schedule extension. Changing any of them creates a new
+# experiment ID under the same lineage; the relationship is
+# recorded in the registry, checkpoint, and summary. Every other
+# key is lineage-defining and must match exactly.
 RESUME_MUTABLE_KEYS = ("max_steps", "max_minutes", "patience",
                        "eval_every", "checkpoint_minutes")
 
 
-def experiment_id(cfg, train_split, val_split, model_config):
-    """Immutable run identity from config, data, and protocol."""
+def source_snapshot_sha256():
+    """Hash of the depth benchmark and model source files.
+
+    Works in a bundle without .git, so experiment identity binds
+    the exact code that ran, not just a claimed revision.
+    """
+    here = os.path.dirname(os.path.abspath(__file__))
+    roots = [here, os.path.join(here, "..", "bench")]
+    digest = hashlib.sha256()
+    for root in roots:
+        for path in sorted(glob.glob(os.path.join(root, "*.py"))):
+            digest.update(os.path.basename(root).encode())
+            digest.update(os.path.basename(path).encode())
+            with open(path, "rb") as fh:
+                digest.update(fh.read())
+    return digest.hexdigest()
+
+
+def _precision_label(device):
+    return "amp-fp16" if device == "cuda" else "fp32"
+
+
+def lineage_id(cfg, train_split, val_split, model_config, device):
+    """Training lineage: model, data, seed, and optimization setup.
+
+    Budget and evaluation-schedule keys are excluded here and
+    included in experiment_id, so an 8k, 20k, and 40k run share a
+    lineage but never an experiment identity.
+    """
     return canonical_json_sha256({
         "arch": cfg["arch"],
         "config": {k: cfg.get(k) for k in sorted(DEFAULTS)
                    if k not in RESUME_MUTABLE_KEYS},
+        "grad_checkpointing": bool(cfg.get("grad_checkpointing",
+                                           False)),
+        "precision": _precision_label(device),
         "model_config": model_config,
         "train_fingerprint": split_fingerprint(train_split),
         "val_fingerprint": split_fingerprint(val_split),
         "metric_revision": METRIC_REVISION,
+        "extraction_revision": EXTRACTION_REVISION,
+        "source_snapshot_sha256": source_snapshot_sha256(),
+    })[:16]
+
+
+def experiment_id(cfg, train_split, val_split, model_config,
+                  device="cpu"):
+    """Full registered experiment identity, budget included."""
+    return canonical_json_sha256({
+        "lineage_id": lineage_id(cfg, train_split, val_split,
+                                 model_config, device),
+        "config": {k: cfg.get(k) for k in sorted(DEFAULTS)},
+        "grad_checkpointing": bool(cfg.get("grad_checkpointing",
+                                           False)),
     })[:16]
 
 
 def _registry(out_dir, record):
     record = {"time": time.strftime("%Y-%m-%dT%H:%M:%S"), **record}
     with open(os.path.join(out_dir, "registry.jsonl"), "a") as fh:
-        fh.write(json.dumps(record, default=str) + "\n")
+        fh.write(dumps_strict(record) + "\n")
 
 
 def _rng_state(batcher):
@@ -175,17 +257,39 @@ def _rng_state(batcher):
     }
 
 
+def _cpu_byte_tensor(value):
+    """Generator state as a CPU byte tensor, wherever it was saved.
+
+    A checkpoint loaded with map_location on CUDA can carry the
+    CPU generator state on the GPU; torch.set_rng_state requires
+    a CPU byte tensor. Converting explicitly makes restore correct
+    regardless of how the checkpoint was mapped.
+    """
+    if isinstance(value, torch.Tensor):
+        return value.detach().to("cpu", dtype=torch.uint8)
+    return torch.as_tensor(np.asarray(value), dtype=torch.uint8)
+
+
 def _restore_rng(state, batcher):
     batcher.rng.bit_generator.state = state["batcher"]
     np.random.set_state(state["numpy"])
-    torch.set_rng_state(state["torch_cpu"])
+    torch.set_rng_state(_cpu_byte_tensor(state["torch_cpu"]))
     if torch.cuda.is_available() and state.get("torch_cuda"):
-        torch.cuda.set_rng_state_all(state["torch_cuda"])
+        torch.cuda.set_rng_state_all(
+            [_cpu_byte_tensor(s) for s in state["torch_cuda"]])
 
 
 def train(cfg, train_split, val_split, out_dir, resume=None,
           device=None, model_overrides=None):
+    if not resume and os.path.isdir(out_dir) and os.listdir(out_dir):
+        raise ValueError(
+            f"{out_dir} is not empty; a fresh run refuses to "
+            "overwrite existing evidence. Resume explicitly or "
+            "choose a new output directory")
     os.makedirs(out_dir, exist_ok=True)
+    attempt_id = uuid.uuid4().hex[:16]
+    parent_attempt_id = None
+    parent_experiment_id = None
     set_seed(cfg["seed"])
     device = device or ("cuda" if torch.cuda.is_available() else "cpu")
     normalizer = Normalizer.fit(train_split)
@@ -197,7 +301,10 @@ def train(cfg, train_split, val_split, out_dir, resume=None,
     opt = torch.optim.AdamW(model.parameters(), lr=cfg["lr"],
                             weight_decay=1e-4)
     scaler = torch.amp.GradScaler("cuda", enabled=device == "cuda")
-    exp_id = experiment_id(cfg, train_split, val_split, model.config())
+    lin_id = lineage_id(cfg, train_split, val_split,
+                        model.config(), device)
+    exp_id = experiment_id(cfg, train_split, val_split,
+                           model.config(), device)
     data_fingerprint = {
         "train": split_fingerprint(train_split),
         "val": split_fingerprint(val_split),
@@ -207,33 +314,40 @@ def train(cfg, train_split, val_split, out_dir, resume=None,
     elapsed_before = 0.0
     loss_history, batch_index_history = [], []
     summary_path = os.path.join(out_dir, "summary.json")
-    if not resume and os.path.exists(summary_path):
-        with open(summary_path) as fh:
-            prior = json.load(fh)
-        if prior.get("experiment_id") != exp_id:
-            raise ValueError(
-                f"{out_dir} already holds completed experiment "
-                f"{prior.get('experiment_id')}; refusing to "
-                "overwrite it with a different experiment")
     if resume:
-        blob = torch.load(resume, map_location=device,
+        # Load to CPU first so generator states stay CPU tensors;
+        # model and optimizer state move to the device explicitly
+        # through load_state_dict on already-placed modules.
+        blob = torch.load(resume, map_location="cpu",
                           weights_only=False)
         required = ("model", "optimizer", "step", "best_val_composite",
                     "best_step", "stale", "elapsed_seconds", "rng",
                     "scaler", "data_fingerprint", "experiment_id",
-                    "config", "model_config", "normalizer", "symbols")
+                    "lineage_id", "config", "model_config",
+                    "normalizer", "symbols")
         missing = [k for k in required if k not in blob]
         if missing:
             raise ValueError(
                 f"checkpoint {resume} lacks {missing}; it predates "
                 "complete-state checkpoints and cannot resume "
                 "reproducibly")
-        if blob["experiment_id"] != exp_id:
+        if blob["lineage_id"] != lin_id:
             raise ValueError(
-                "resume experiment identity mismatch: checkpoint "
-                f"{blob['experiment_id']} vs requested {exp_id} "
-                "(architecture, data, seed, or hyperparameters "
-                "changed; only budget extensions may change)")
+                "resume lineage identity mismatch: checkpoint "
+                f"{blob['lineage_id']} vs requested {lin_id} "
+                "(architecture, data, seed, precision, source, or "
+                "lineage hyperparameters changed)")
+        if blob["experiment_id"] != exp_id:
+            changed = [k for k in RESUME_MUTABLE_KEYS
+                       if blob["config"].get(k) != cfg.get(k)]
+            other = [k for k in DEFAULTS
+                     if k not in RESUME_MUTABLE_KEYS
+                     and blob["config"].get(k) != cfg.get(k)]
+            if other or not changed:
+                raise ValueError(
+                    "resume experiment identity mismatch outside "
+                    f"the mutable extension keys: {other}")
+            parent_experiment_id = blob["experiment_id"]
         if blob["data_fingerprint"] != data_fingerprint:
             raise ValueError(
                 "resume data fingerprint mismatch; the dataset or "
@@ -250,18 +364,32 @@ def train(cfg, train_split, val_split, out_dir, resume=None,
         elapsed_before = float(blob["elapsed_seconds"])
         loss_history = list(blob.get("loss_history", []))
         batch_index_history = list(blob.get("batch_index_history", []))
+        parent_attempt_id = blob.get("attempt_id")
         # Restore randomness last, immediately before the next
         # stochastic operation, so continuation is exact.
         _restore_rng(blob["rng"], batcher)
         _registry(out_dir, {"event": "resumed",
-                            "experiment_id": exp_id, "step": step,
+                            "experiment_id": exp_id,
+                            "lineage_id": lin_id,
+                            "attempt_id": attempt_id,
+                            "parent_attempt_id": parent_attempt_id,
+                            "parent_experiment_id":
+                                parent_experiment_id,
+                            "step": step,
                             "from": os.path.basename(resume)})
         heartbeat(out_dir, {"event": "resumed", "step": step,
                             "best_val_composite": best,
-                            "experiment_id": exp_id})
+                            "experiment_id": exp_id,
+                            "attempt_id": attempt_id})
     n_params = sum(p.numel() for p in model.parameters())
     _registry(out_dir, {"event": "started" if not resume else "continued",
-                        "experiment_id": exp_id, "arch": cfg["arch"],
+                        "experiment_id": exp_id, "lineage_id": lin_id,
+                        "attempt_id": attempt_id,
+                        "parent_attempt_id": parent_attempt_id,
+                        "parent_experiment_id": parent_experiment_id,
+                        "source_snapshot_sha256":
+                            source_snapshot_sha256(),
+                        "arch": cfg["arch"],
                         "device": device, "params": n_params,
                         "config": {k: cfg[k] for k in DEFAULTS
                                    if k in cfg},
@@ -269,7 +397,8 @@ def train(cfg, train_split, val_split, out_dir, resume=None,
     heartbeat(out_dir, {"event": "start", "arch": cfg["arch"],
                         "device": device, "params": n_params,
                         "train_windows": len(batcher),
-                        "experiment_id": exp_id,
+                        "experiment_id": exp_id, "lineage_id": lin_id,
+                        "attempt_id": attempt_id,
                         "config": {k: cfg[k] for k in DEFAULTS
                                    if k in cfg}})
 
@@ -288,7 +417,12 @@ def train(cfg, train_split, val_split, out_dir, resume=None,
                    "rng": _rng_state(batcher),
                    "scaler": scaler.state_dict(),
                    "data_fingerprint": data_fingerprint,
-                   "experiment_id": exp_id,
+                   "experiment_id": exp_id, "lineage_id": lin_id,
+                   "attempt_id": attempt_id,
+                   "parent_attempt_id": parent_attempt_id,
+                   "parent_experiment_id": parent_experiment_id,
+                   "source_snapshot_sha256":
+                       source_snapshot_sha256(),
                    "loss_history": loss_history,
                    "batch_index_history": batch_index_history,
                    "config": cfg, "model_config": model.config(),
@@ -324,25 +458,41 @@ def train(cfg, train_split, val_split, out_dir, resume=None,
             if step % cfg["eval_every"] == 0 or step == cfg["max_steps"]:
                 composite, scores = evaluate(
                     model, batcher, normalizer, val_split, cfg, device)
+                eligible, reasons = evaluation_eligible(scores)
                 heartbeat(out_dir, {
                     "event": "eval", "step": step,
                     "loss": round(last_loss, 5),
-                    "val_composite": round(composite, 5),
-                    "eval_windows_per_symbol":
-                        scores[batcher.symbols[0]]["n_real_windows"],
-                    "per_symbol": {s: round(v["composite"], 5)
+                    "val_composite": composite,
+                    "eligible": eligible,
+                    "ineligible_reasons": reasons,
+                    "eval_windows_per_symbol": {
+                        s: v["n_real_windows"]
+                        for s, v in scores.items()},
+                    "per_symbol": {s: v["composite"]
                                    for s, v in scores.items()},
                     "elapsed_minutes": round(elapsed() / 60, 2)})
-                if composite < best:
+                if not eligible:
+                    # Registered patience rule: an ineligible
+                    # evaluation can never become best and counts
+                    # toward patience, so a collapsed generator
+                    # stops instead of training indefinitely.
+                    _registry(out_dir, {
+                        "event": "eval_ineligible", "step": step,
+                        "experiment_id": exp_id,
+                        "attempt_id": attempt_id,
+                        "val_composite": composite,
+                        "reasons": reasons})
+                    stale += 1
+                elif composite < best:
                     best, stale, best_step = composite, 0, step
                     save(step, "best.pt")
                 else:
                     stale += 1
-                    if stale >= cfg["patience"]:
-                        heartbeat(out_dir, {"event": "early_stop",
-                                            "step": step,
-                                            "best_val_composite": best})
-                        break
+                if stale >= cfg["patience"]:
+                    heartbeat(out_dir, {"event": "early_stop",
+                                        "step": step,
+                                        "best_val_composite": best})
+                    break
             if (time.time() - last_ckpt) / 60.0 \
                     >= cfg["checkpoint_minutes"]:
                 save(step, f"ckpt-step{step}.pt")
@@ -351,22 +501,36 @@ def train(cfg, train_split, val_split, out_dir, resume=None,
                 last_ckpt = time.time()
     except BaseException as exc:
         _registry(out_dir, {"event": "failed",
-                            "experiment_id": exp_id, "step": step,
+                            "experiment_id": exp_id,
+                            "lineage_id": lin_id,
+                            "attempt_id": attempt_id, "step": step,
                             "error": f"{type(exc).__name__}: {exc}"})
         raise
     save(step, f"ckpt-step{step}.pt")
     save(step, "last.pt")
+    status = ("completed" if best_step is not None
+              else "no_eligible_checkpoint")
     summary = {"arch": cfg["arch"], "steps": step, "params": n_params,
-               "best_val_composite": best, "best_step": best_step,
+               "status": status,
+               "best_val_composite": (best if best_step is not None
+                                      else None),
+               "best_step": best_step,
                "device": device, "experiment_id": exp_id,
+               "lineage_id": lin_id, "attempt_id": attempt_id,
+               "parent_attempt_id": parent_attempt_id,
+               "parent_experiment_id": parent_experiment_id,
+               "source_snapshot_sha256": source_snapshot_sha256(),
                "data_fingerprint": data_fingerprint,
                "elapsed_minutes": round(elapsed() / 60, 2),
                "config": {k: cfg[k] for k in DEFAULTS if k in cfg}}
     with open(summary_path, "w") as fh:
-        json.dump(summary, fh, indent=2)
-    _registry(out_dir, {"event": "completed",
-                        "experiment_id": exp_id, "step": step,
-                        "best_val_composite": best,
+        fh.write(dumps_strict(summary, indent=2) + "\n")
+    _registry(out_dir, {"event": status,
+                        "experiment_id": exp_id,
+                        "lineage_id": lin_id,
+                        "attempt_id": attempt_id, "step": step,
+                        "best_val_composite":
+                            summary["best_val_composite"],
                         "best_step": best_step})
     heartbeat(out_dir, {"event": "done", **summary})
     return summary
@@ -374,46 +538,83 @@ def train(cfg, train_split, val_split, out_dir, resume=None,
 
 def export_npz(checkpoint, out_path, n_per_symbol=None, seed=0,
                device=None, cache_dir=None, data_root=None,
-               manifest_path=None, fixture=False, regime_source="val"):
+               manifest_path=None, fixture=False, regime_source="val",
+               exploratory=False, fixture_n=64, fixture_seed=None):
     """Generate benchmark windows plus a provenance sidecar.
 
     Default conditioning is paired validation causal regimes, one
-    generated window per validation target. The sidecar
-    (out_path + ".manifest.json") binds the arrays to the split
-    manifest, ordered window ids, conditioning hash, checkpoint
-    hash, config hash, seed, and counts, and carries the raw versus
-    projected validity report. Official benchmark scoring rejects
-    exports whose sidecar does not match the scored population.
+    generated window per validation target. Before generating, the
+    checkpoint's saved training, validation, and normalizer
+    fingerprints are verified against the supplied data, so a
+    checkpoint trained elsewhere cannot acquire this dataset's
+    provenance. The sidecar (out_path + ".manifest.json", schema
+    flowforge-depth-generated-v2) binds the stored arrays by
+    digest to the split manifest, ordered window ids, conditioning
+    hash, checkpoint hash, experiment and lineage identity, config
+    hash, and sampling seed. Official benchmark scoring rejects
+    exports whose sidecar is incomplete or whose arrays were
+    reordered or modified after export.
     """
     if regime_source not in ("val", "train"):
         raise ValueError(f"unknown regime_source {regime_source!r}")
     device = device or ("cuda" if torch.cuda.is_available() else "cpu")
-    blob = torch.load(checkpoint, map_location=device,
+    blob = torch.load(checkpoint, map_location="cpu",
                       weights_only=False)
+    for key in ("config", "model_config", "model", "normalizer",
+                "data_fingerprint", "experiment_id", "lineage_id",
+                "step"):
+        if key not in blob:
+            raise ValueError(
+                f"checkpoint {checkpoint} lacks {key!r}; it cannot "
+                "establish export provenance")
     cfg = blob["config"]
     if fixture:
-        train_split, val_split = fixture_windows(seed=cfg["seed"])
+        train_split, val_split = fixture_windows(
+            n=fixture_n,
+            seed=cfg["seed"] if fixture_seed is None else fixture_seed)
     else:
         train_split, val_split = load_train_val(
             cache_dir=cache_dir, data_root=data_root,
-            manifest_path=manifest_path)
+            manifest_path=manifest_path, exploratory=exploratory)
+    supplied = {
+        "train": split_fingerprint(train_split),
+        "val": split_fingerprint(val_split),
+        "normalizer": normalizer_fingerprint(
+            Normalizer.fit(train_split)),
+    }
+    saved = blob["data_fingerprint"]
+    mismatched = [k for k in supplied if saved.get(k) != supplied[k]]
+    if mismatched:
+        raise ValueError(
+            "export rejected: checkpoint data fingerprint mismatch "
+            f"on {mismatched}; the checkpoint was not trained on "
+            "the supplied data and cannot take its provenance")
     normalizer = Normalizer.from_dict(blob["normalizer"])
+    if normalizer_fingerprint(normalizer) != supplied["normalizer"]:
+        raise ValueError(
+            "export rejected: checkpoint normalizer does not match "
+            "the supplied training data")
     batcher = WindowBatcher(train_split, normalizer, seed=cfg["seed"])
     overrides = {k: v for k, v in blob["model_config"].items()
                  if k != "arch"}
     model = build_model(cfg["arch"], **overrides).to(device)
     model.load_state_dict(blob["model"])
     if n_per_symbol is None:
-        n_per_symbol = min(len(e["windows"]) for e in val_split.values())
+        counts = {s: len(val_split[s]["windows"]) for s in SYMBOLS
+                  if s in val_split}
+    elif isinstance(n_per_symbol, dict):
+        counts = dict(n_per_symbol)
+    else:
+        counts = {s: int(n_per_symbol) for s in SYMBOLS
+                  if s in val_split}
     regimes = split_regimes(val_split) if regime_source == "val" else None
     gen_pairs = generate_windows(
-        model, batcher, normalizer, n_per_symbol, seed=seed,
+        model, batcher, normalizer, counts, seed=seed,
         device=device, gen_steps=cfg.get("gen_steps", 20),
         regimes_by_symbol=regimes, return_raw=True)
-    gen = {s: pair[1] for s, pair in gen_pairs.items()}
-    np.savez_compressed(
-        out_path, **{s: gen[s].astype(np.float32) for s in SYMBOLS
-                     if s in gen})
+    stored = {s: gen_pairs[s][1].astype(np.float32)
+              for s in SYMBOLS if s in gen_pairs}
+    np.savez_compressed(out_path, **stored)
     with open(checkpoint, "rb") as fh:
         checkpoint_hash = hashlib.sha256(fh.read()).hexdigest()
     manifest_sha = None
@@ -424,8 +625,10 @@ def export_npz(checkpoint, out_path, n_per_symbol=None, seed=0,
                 "manifest_sha256")
             ids_hash[symbol] = entry.get("ordered_window_ids_hash")
             conditioning_hash[symbol] = entry.get("conditioning_hash")
+    exact_pairing = regime_source == "val" and all(
+        counts[s] == len(val_split[s]["windows"]) for s in stored)
     sidecar = {
-        "schema": "flowforge-depth-generated-v1",
+        "schema": "flowforge-depth-generated-v2",
         "condition_source": regime_source,
         "manifest_sha256": manifest_sha,
         "ordered_window_ids_hash": ids_hash,
@@ -433,23 +636,27 @@ def export_npz(checkpoint, out_path, n_per_symbol=None, seed=0,
         "checkpoint_sha256": checkpoint_hash,
         "checkpoint_step": blob.get("step"),
         "experiment_id": blob.get("experiment_id"),
+        "lineage_id": blob.get("lineage_id"),
+        "attempt_id": blob.get("attempt_id"),
         "generator_config_hash": canonical_json_sha256({
             "config": cfg, "model_config": blob["model_config"]}),
         "sampling_seed": seed,
         "gen_steps": cfg.get("gen_steps", 20),
-        "number_of_windows": {s: int(len(gen[s])) for s in gen},
-        "tiled_conditioning": bool(
-            regime_source == "val" and any(
-                n_per_symbol > len(val_split[s]["windows"])
-                for s in gen)),
+        "symbols": sorted(stored),
+        "metric_revision": METRIC_REVISION,
+        "extraction_revision": EXTRACTION_REVISION,
+        "number_of_windows": {s: int(len(stored[s]))
+                              for s in stored},
+        "array_digests": {s: array_digest(stored[s]) for s in stored},
+        "tiled_conditioning": not exact_pairing,
         "fixture": bool(fixture),
         "projection_report": {
             s: projection_report(pair[0], pair[1])
             for s, pair in gen_pairs.items()},
     }
     with open(out_path + ".manifest.json", "w") as fh:
-        json.dump(sidecar, fh, indent=2)
-    return {s: list(gen[s].shape) for s in gen}
+        fh.write(dumps_strict(sidecar, indent=2) + "\n")
+    return {s: list(stored[s].shape) for s in stored}
 
 
 def _cfg_from_args(args):
@@ -478,6 +685,9 @@ def main(argv=None):
         p.add_argument("--jobs", type=int, default=1)
         p.add_argument("--fixture", action="store_true",
                        help="tiny synthetic windows, smoke runs only")
+        p.add_argument("--exploratory", action="store_true",
+                       help="allow manifest-free cache loading; "
+                            "results cannot enter the official gate")
 
     def train_args(p):
         p.add_argument("--arch", required=True,
@@ -521,7 +731,8 @@ def main(argv=None):
         shapes = export_npz(os.path.join(args.out, "best.pt"),
                             os.path.join(args.out, "gen.npz"),
                             n_per_symbol=16, fixture=True)
-        print(json.dumps({"smoke": summary, "npz_shapes": shapes}, indent=2))
+        print(dumps_strict({"smoke": summary, "npz_shapes": shapes},
+                           indent=2))
         return 0
     if args.command == "generate":
         shapes = export_npz(args.checkpoint, args.out,
@@ -530,8 +741,10 @@ def main(argv=None):
                             data_root=args.data_root,
                             manifest_path=args.manifest,
                             fixture=args.fixture,
-                            regime_source=args.regime_source)
-        print(json.dumps({"npz": args.out, "shapes": shapes}, indent=2))
+                            regime_source=args.regime_source,
+                            exploratory=args.exploratory)
+        print(dumps_strict({"npz": args.out, "shapes": shapes},
+                           indent=2))
         return 0
     cfg = _cfg_from_args(args)
     if args.fixture:
@@ -539,7 +752,8 @@ def main(argv=None):
     else:
         train_split, val_split = load_train_val(
             cache_dir=args.cache_dir, data_root=args.data_root,
-            manifest_path=args.manifest, jobs=args.jobs)
+            manifest_path=args.manifest, jobs=args.jobs,
+            exploratory=args.exploratory)
     train(cfg, train_split, val_split, args.out,
           resume=args.resume)
     return 0

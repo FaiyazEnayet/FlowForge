@@ -165,6 +165,7 @@ def _write_recovery_session(root):
     for k in range(130):
         records.append(("depth", t0 + k * 1000, {
             "kind": "depth", "time_ms": t0 + k * 1000,
+            "u_first": k + 2, "u_last": k + 2,
             "bids": [[100.0, 2.0]], "asks": [[101.0, 1.0]]}))
     # Recovery snapshot after a 60 second silence, new book level.
     records.append(("snapshot", t0 + 190_000, {
@@ -173,6 +174,7 @@ def _write_recovery_session(root):
     for k in range(130):
         records.append(("depth", t0 + 190_000 + k * 1000, {
             "kind": "depth", "time_ms": t0 + 190_000 + k * 1000,
+            "u_first": 1000 + k, "u_last": 1000 + k,
             "bids": [[200.0, 2.0]], "asks": [[201.0, 1.0]]}))
     table = pa.table({
         "seq": list(range(len(records))),

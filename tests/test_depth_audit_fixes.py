@@ -531,6 +531,17 @@ def _score(composite, conditional=0.02, temporal=0.02):
             "metric_revision": "depth-metrics-v2"}
 
 
+def _identity(mode="official"):
+    return {"manifest_sha256": "a" * 64, "split": "val",
+            "metric_revision": "depth-metrics-v2",
+            "extraction_revision": "depth-extract-v2",
+            "symbols": ["BTCUSDT", "ETHUSDT"],
+            "scoring_mode": mode,
+            "ordered_window_ids_hash": {"BTCUSDT": "x",
+                                        "ETHUSDT": "y"},
+            "conditioning_hash": {"BTCUSDT": "c1", "ETHUSDT": "c2"}}
+
+
 def _baselines():
     return {
         "chunk_copy": {"BTCUSDT": _score(0.03), "ETHUSDT": _score(0.08)},
@@ -542,13 +553,17 @@ def _baselines():
 
 def test_gate_pass_and_fail_paths():
     good = {"BTCUSDT": _score(0.018), "ETHUSDT": _score(0.06)}
-    decision = evaluate_gate(good, _baselines(),
-                             candidate_method="flow")
+    decision = evaluate_gate(
+        good, _baselines(), candidate_method="flow",
+        candidate_identity=_identity(),
+        baseline_identity=_identity("baselines"))
     assert decision["passed"] and decision["decision"] == "scale"
     # 0.0195 beats retrieval but not by 5 percent on BTC.
     weak = {"BTCUSDT": _score(0.0195), "ETHUSDT": _score(0.06)}
-    decision = evaluate_gate(weak, _baselines(),
-                             candidate_method="flow")
+    decision = evaluate_gate(
+        weak, _baselines(), candidate_method="flow",
+        candidate_identity=_identity(),
+        baseline_identity=_identity("baselines"))
     assert not decision["passed"]
     failed = [c["criterion"] for c in decision["criteria"]
               if not c["passed"]]
@@ -559,20 +574,23 @@ def test_gate_rejects_oracle_and_diagnostics():
     good = {"BTCUSDT": _score(0.018), "ETHUSDT": _score(0.06)}
     with pytest.raises(ValueError, match="diagnostic"):
         evaluate_gate(good, _baselines(),
-                      candidate_method="oracle_regime_chunk_copy")
+                      candidate_method="oracle_regime_chunk_copy",
+                      candidate_identity=_identity(),
+                      baseline_identity=_identity("baselines"))
     baselines = _baselines()
     baselines["gaussian_var_projected_diagnostic"] = \
         baselines["chunk_copy"]
     with pytest.raises(ValueError, match="diagnostic"):
-        evaluate_gate(good, baselines, candidate_method="flow")
+        evaluate_gate(good, baselines, candidate_method="flow",
+                      candidate_identity=_identity(),
+                      baseline_identity=_identity("baselines"))
 
 
 def test_gate_identity_and_seed_aggregation():
-    identity = {"manifest_sha256": "a", "split": "val",
-                "metric_revision": "depth-metrics-v2",
-                "extraction_revision": "depth-extract-v2",
-                "ordered_window_ids_hash": {"BTCUSDT": "x"}}
+    identity = _identity()
     assert validate_comparison_identity(identity, dict(identity)) == []
+    assert validate_comparison_identity({}, {})
+    assert validate_comparison_identity(None, None)
     other = dict(identity, split="test")
     assert validate_comparison_identity(identity, other)
     agg = aggregate_seed_results([
@@ -606,7 +624,7 @@ def test_conditional_missing_generated_tercile_inestimable():
     real = _windows(vol_scale=5.0)
     gen = _windows(seed=1, vol_scale=0.001)  # no high-vol seconds
     score, per = conditional_score(real, gen)
-    assert np.isfinite(score)  # lower bound, never silent zero
+    assert np.isfinite(score)  # scoring convention, never zero
     assert per["estimable"] is False
     assert any(m["side"] == "generated"
                for m in per["missing_support"])
@@ -799,6 +817,6 @@ def test_official_scoring_requires_paired_sidecar(tmp_path):
                    report["identity"]["conditioning_hash"]}
     with open(gen_path + ".manifest.json", "w") as fh:
         json.dump(sidecar, fh)
-    with pytest.raises(ValueError, match="condition_source"):
+    with pytest.raises(ValueError, match="missing required field"):
         run_benchmark(str(tmp_path), str(manifest_path), split="val",
                       synthetic_npz=gen_path, official=True)

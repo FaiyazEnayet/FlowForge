@@ -112,7 +112,7 @@ def test_make_windows_non_overlapping():
 
 
 def test_split_sessions_sorted_and_capped(tmp_path):
-    manifest = {"splits": {"val": [
+    manifest = {"quarantined": [], "invalid": [], "splits": {"val": [
         {"symbol": "ETHUSDT", "session": "s2",
          "start_utc": "2026-12-21T01:00:00+00:00"},
         {"symbol": "BTCUSDT", "session": "s1",

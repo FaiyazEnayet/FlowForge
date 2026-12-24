@@ -48,7 +48,7 @@ MAX_EVENT_GAP_MS = 5000
 # Bump on any change to extraction semantics. Caches written under a
 # different revision are rejected, never silently reinterpreted.
 EXTRACTION_REVISION = "depth-extract-v2"
-PROVENANCE_SCHEMA = "flowforge-depth-cache-provenance-v1"
+PROVENANCE_SCHEMA = "flowforge-depth-cache-provenance-v2"
 # Frozen official split dates (UTC session-start dates). A retained
 # window's history and target must also lie inside these dates, so a
 # session starting at 23:09 cannot leak next-day seconds into a
@@ -120,6 +120,12 @@ def validate_manifest(manifest):
     """
     if not isinstance(manifest, dict) or "splits" not in manifest:
         raise ValueError("manifest has no 'splits' key")
+    for bucket in ("quarantined", "invalid"):
+        if not isinstance(manifest.get(bucket), list):
+            raise ValueError(
+                f"manifest {bucket!r} must be an explicit list; "
+                "missing quarantine metadata cannot be assumed "
+                "empty")
     splits = manifest["splits"]
     if not isinstance(splits, dict) or not splits:
         raise ValueError("manifest 'splits' must be a non-empty mapping")
@@ -129,10 +135,15 @@ def validate_manifest(manifest):
         if not isinstance(rows, list) or not rows:
             raise ValueError(f"split {split!r} must be a non-empty list")
         for row in rows:
+            if not isinstance(row, dict):
+                raise ValueError(
+                    f"split {split!r} row is not an object: {row!r}")
             for key in ("symbol", "session", "start_utc"):
-                if key not in row:
+                if not isinstance(row.get(key), str) \
+                        or not row[key]:
                     raise ValueError(
-                        f"split {split!r} row missing {key!r}: {row!r}")
+                        f"split {split!r} row missing or empty "
+                        f"{key!r}: {row!r}")
             identity = (row["symbol"], row["session"])
             if identity in seen:
                 raise ValueError(
@@ -155,8 +166,12 @@ def validate_manifest(manifest):
                     f"{starts[start_key]} and {identity}")
             starts[start_key] = identity
     for bucket in ("quarantined", "invalid"):
-        for row in manifest.get(bucket, []) or []:
-            identity = (row.get("symbol"), row.get("session"))
+        for row in manifest[bucket]:
+            if not isinstance(row, dict) \
+                    or not row.get("symbol") or not row.get("session"):
+                raise ValueError(
+                    f"{bucket} row missing symbol/session: {row!r}")
+            identity = (row["symbol"], row["session"])
             if identity in seen:
                 raise ValueError(
                     f"{bucket} session {identity} also appears in "
@@ -217,6 +232,68 @@ def _apply(book, levels):
             book[price] = qty
 
 
+def _validate_snapshot_timing(events, session_dir):
+    """Snapshot as-of semantics, enforced before reconstruction.
+
+    A snapshot timestamp of exactly 0 is the recorder sentinel for
+    "no as-of time recorded": the recorder writes it for initial
+    and recovery snapshots alike (verified on the Dec 17-21
+    recordings: every snapshot carries 0). Availability is then
+    established by journal sequence position plus update-ID
+    synchronization: the snapshot installs at its journal position,
+    samples before it use the pre-recovery book, the segment
+    breaks, and subsequent depth must continue from the snapshot
+    last_update_id without a gap. A positive snapshot timestamp
+    is the snapshot as-of time: depth events before it in journal order
+    must not carry later timestamps, and depth events after it
+    must not carry earlier timestamps, otherwise a reconstructed
+    sample would use a book state declared later than the sample.
+    A negative timestamp cannot establish causal availability and
+    is rejected. Equal-timestamp depth updates separated by a
+    snapshot are rejected rather than grouped across a book
+    change; separation by other journal kinds (trades, session
+    markers) is grouped by timestamp in journal order.
+    """
+    last_depth_ms = None
+    seen_depth_at = {}
+    snapshot_since = {}
+    for idx, (kind, time_ms, _payload) in enumerate(events):
+        if kind == "depth":
+            if time_ms in seen_depth_at and snapshot_since.get(
+                    time_ms, -1) > seen_depth_at[time_ms]:
+                raise ValueError(
+                    f"{session_dir}: equal-timestamp depth updates "
+                    f"at {time_ms} are separated by a snapshot; "
+                    "refusing to group across a book change")
+            seen_depth_at[time_ms] = idx
+            last_depth_ms = time_ms
+        elif kind == "snapshot":
+            if last_depth_ms is not None:
+                snapshot_since[last_depth_ms] = idx
+            if time_ms < 0:
+                raise ValueError(
+                    f"{session_dir}: snapshot timestamp {time_ms} "
+                    "is negative; availability cannot be established")
+            if time_ms == 0:
+                continue
+            if last_depth_ms is not None and time_ms < last_depth_ms:
+                raise ValueError(
+                    f"{session_dir}: snapshot as-of {time_ms} "
+                    f"precedes the preceding depth event at "
+                    f"{last_depth_ms}; timestamp sequence is "
+                    "inconsistent")
+            for later_kind, later_ms, _ in events[idx + 1:]:
+                if later_kind == "depth":
+                    if later_ms < time_ms:
+                        raise ValueError(
+                            f"{session_dir}: depth event at "
+                            f"{later_ms} follows a snapshot with "
+                            f"as-of {time_ms}; samples would use a "
+                            "book state declared later than the "
+                            "sample")
+                    break
+
+
 def session_features(session_dir):
     feats, _t, _s, validity = session_features_with_meta(session_dir)
     return feats, validity
@@ -262,6 +339,8 @@ def session_features_with_meta(session_dir):
     if not journal_segments:
         raise ValueError(f"no journal segments in {session_dir}")
     events = []  # (kind, time_ms, payload dict or None)
+    seq_seen = []
+    seq_files = 0
     for seg in journal_segments:
         schema_names = pq.read_schema(seg).names
         cols = ["kind", "time_ms", "payload"] + (
@@ -271,16 +350,24 @@ def session_features_with_meta(session_dir):
         event_times = table.column("time_ms").to_pylist()
         payloads = table.column("payload").to_pylist()
         if "seq" in table.column_names:
-            seqs = table.column("seq").to_pylist()
-            if any(b <= a for a, b in zip(seqs, seqs[1:])):
-                raise ValueError(
-                    f"{seg}: journal seq is not strictly increasing")
+            seq_files += 1
+            seq_seen.extend(table.column("seq").to_pylist())
         for kind, time_ms, payload in zip(kinds, event_times, payloads):
             events.append((kind, int(time_ms), payload))
+    if 0 < seq_files < len(journal_segments):
+        raise ValueError(
+            f"{session_dir}: journal seq present in {seq_files} of "
+            f"{len(journal_segments)} segments; ordering cannot be "
+            "verified across the session")
+    if seq_seen and any(b <= a for a, b in zip(seq_seen, seq_seen[1:])):
+        raise ValueError(
+            f"{session_dir}: journal seq is not strictly increasing "
+            "across the full session (file boundaries included)")
     depth_times = [t for kind, t, _ in events if kind == "depth"]
     if any(b < a for a, b in zip(depth_times, depth_times[1:])):
         raise ValueError(
             f"{session_dir}: depth event times are not monotonic")
+    _validate_snapshot_timing(events, session_dir)
 
     bids, asks = {}, {}
     rows, times, segments = [], [], []
@@ -297,6 +384,8 @@ def session_features_with_meta(session_dir):
               "sequence": 0}
     dropped_unsynced = 0
     equal_timestamp_updates = 0
+    snapshot_floor_ms = None
+    missing_sequence_records = 0
 
     def emit(sample_t):
         nonlocal prev_mid, depth_updates, crossed, locked, empty
@@ -355,7 +444,15 @@ def session_features_with_meta(session_dir):
             _apply(bids, rec["bids"])
             _apply(asks, rec["asks"])
             last_u_last = rec.get("last_update_id")
-            synced = True
+            # Without a last_update_id, continuity from this
+            # snapshot cannot be verified; depth is refused until
+            # a snapshot that carries one resynchronizes.
+            synced = last_u_last is not None
+            # No sample earlier than the snapshot as-of time may
+            # use this book. _validate_snapshot_timing already
+            # rejected earlier subsequent depth; this floor keeps
+            # the grid honest even if depth resumes much later.
+            snapshot_floor_ms = time_ms if time_ms > 0 else None
             i += 1
             continue
         if kind != "depth":
@@ -363,11 +460,22 @@ def session_features_with_meta(session_dir):
             continue
         # Group every depth update at this timestamp, in journal
         # order, before emitting a boundary sample at that time.
+        # Other journal kinds at the same timestamp (trades,
+        # session markers) do not break the group; a snapshot at
+        # the same timestamp was rejected in validation.
         group = []
-        while i < len(events) and events[i][0] == "depth" \
-                and events[i][1] == time_ms:
-            group.append(json.loads(events[i][2]))
-            i += 1
+        j = i
+        while j < len(events):
+            kind_j, time_j, payload_j = events[j]
+            if kind_j == "depth" and time_j == time_ms:
+                group.append(json.loads(payload_j))
+                j += 1
+            elif kind_j != "depth" and kind_j != "snapshot" \
+                    and time_j <= time_ms:
+                j += 1  # consumed marker/trade record, no book state
+            else:
+                break
+        i = j
         if len(group) > 1:
             equal_timestamp_updates += len(group) - 1
         if not synced:
@@ -378,14 +486,25 @@ def session_features_with_meta(session_dir):
         apply_group = []
         for rec in group:
             u_first, u_last = rec.get("u_first"), rec.get("u_last")
-            if u_first is not None and last_u_last is not None:
-                if u_last is not None and u_last <= last_u_last:
+            if u_first is None or u_last is None:
+                # Continuity cannot be positively verified for
+                # this record. Fail closed: treat it as an
+                # unverified discontinuity, clear the book, and
+                # refuse depth until the next snapshot.
+                missing_sequence_records += 1
+                seq_gap = True
+                continue
+            if u_last < u_first:
+                raise ValueError(
+                    f"{session_dir}: depth record u_last {u_last} "
+                    f"precedes u_first {u_first}")
+            if last_u_last is not None:
+                if u_last <= last_u_last:
                     continue  # duplicate redelivery, already applied
                 if u_first > last_u_last + 1:
                     seq_gap = True
             apply_group.append(rec)
-            if u_last is not None:
-                last_u_last = max(last_u_last or u_last, u_last)
+            last_u_last = max(last_u_last or u_last, u_last)
         gap_break = (last_depth_ms is not None and grid_t is not None
                      and time_ms - last_depth_ms > MAX_EVENT_GAP_MS)
         if seq_gap:
@@ -399,8 +518,8 @@ def session_features_with_meta(session_dir):
             last_depth_ms = time_ms
             continue
         if gap_break:
-            # Verified sequence-contiguous inactivity (or no
-            # sequence fields to contradict it): retain the book,
+            # Verified sequence-contiguous inactivity: retain
+            # the book,
             # but samples and history never span the silence.
             break_segment("event_gap")
         last_depth_ms = time_ms
@@ -410,6 +529,11 @@ def session_features_with_meta(session_dir):
                 _apply(asks, rec["asks"])
             depth_updates += len(apply_group)
             grid_t = time_ms
+            if snapshot_floor_ms is not None \
+                    and grid_t < snapshot_floor_ms:
+                raise ValueError(
+                    "sampling grid would start before the snapshot "
+                    "as-of time")
             segment_start_ms = time_ms
             emit(grid_t)
             grid_t += 1000
@@ -439,6 +563,7 @@ def session_features_with_meta(session_dir):
         "sequence_breaks": int(breaks["sequence"]),
         "dropped_unsynced_updates": int(dropped_unsynced),
         "equal_timestamp_updates": int(equal_timestamp_updates),
+        "missing_sequence_records": int(missing_sequence_records),
     }
     return (feats, np.asarray(times, dtype=np.int64),
             np.asarray(segments, dtype=np.int64), validity)
@@ -541,7 +666,13 @@ def make_causal_windows_with_meta(features, sample_times=None,
         while start + window <= run_hi:
             if date_bounds_ms is not None:
                 lo_ms, hi_ms = date_bounds_ms
-                if sample_times[start - history] < lo_ms \
+                # Strictly inside the partition: the first
+                # history sample summarizes (t-1s, t] and its
+                # return references the midpoint at t-1s, so
+                # t must exceed lo_ms + 1000 for no raw
+                # contribution from the preceding partition to
+                # enter the history.
+                if sample_times[start - history] <= lo_ms + 1000 \
                         or sample_times[start + window - 1] >= hi_ms:
                     boundary_exclusions += 1
                     start += window
@@ -635,41 +766,231 @@ def _provenance(manifest, split, rows, symbols, max_per_symbol, window,
     }
 
 
-def _validate_cache(blob, cache_path, manifest, split, rows, symbols,
-                    max_per_symbol, window):
+CACHE_ARRAY_SUFFIXES = ("", "__regime", "__excluded", "__last_state",
+                        "__session_idx", "__segment",
+                        "__history_start_ms", "__target_start_ms",
+                        "__target_end_ms")
+
+
+def expected_cache_keys(symbols):
+    """Cache array key set determined independently of the cache."""
+    return {f"{symbol}{suffix}" for symbol in symbols
+            for suffix in CACHE_ARRAY_SUFFIXES}
+
+
+def _validate_cache_structure(blob, cache_path, prov, split, window):
+    """Fail-closed structural checks on a provenance cache.
+
+    The expected array set comes from the session list, never from
+    the cache's self-declared digest mapping: missing or extra
+    digests, undeclared arrays, out-of-bounds or wrong-symbol
+    session references, broken history/target timing, duplicate
+    window identities, and reconciliation totals that disagree
+    with the arrays are all rejected.
+    """
+    session_ids = prov.get("session_ids")
+    if not isinstance(session_ids, list) or not session_ids or any(
+            not isinstance(row, (list, tuple)) or len(row) != 2
+            for row in session_ids):
+        raise ValueError(
+            f"cache {cache_path} provenance session_ids is missing "
+            "or malformed")
+    symbols = sorted({row[0] for row in session_ids})
+    expected = expected_cache_keys(symbols)
+    digests = prov.get("array_digests")
+    if not isinstance(digests, dict) or set(digests) != expected:
+        raise ValueError(
+            f"cache {cache_path} array_digests must cover exactly "
+            f"the expected arrays {sorted(expected)}; got "
+            f"{sorted(digests) if isinstance(digests, dict) else digests!r}. "
+            "Incomplete digest metadata verifies nothing")
+    actual = set(blob.files) - {"__provenance_json"}
+    if actual != expected:
+        raise ValueError(
+            f"cache {cache_path} arrays {sorted(actual)} do not "
+            f"match the expected set {sorted(expected)}; undeclared "
+            "or missing arrays are rejected")
+    for key in sorted(expected):
+        if array_digest(blob[key]) != digests[key]:
+            raise ValueError(
+                f"cache {cache_path} array {key} digest mismatch; "
+                "the cache contents were altered after extraction")
+    reconciliation = prov.get("reconciliation")
+    if not isinstance(reconciliation, dict) or not reconciliation:
+        raise ValueError(
+            f"cache {cache_path} provenance reconciliation is "
+            "missing; totals cannot be checked against the arrays")
+    bounds = _split_date_bounds_ms(split)
+    for symbol in symbols:
+        windows = blob[symbol]
+        n = len(windows)
+        shapes = {
+            f"{symbol}__regime": (n, len(REGIME_NAMES)),
+            f"{symbol}__last_state": (n, N_FEATURES),
+            f"{symbol}__session_idx": (n,),
+            f"{symbol}__segment": (n,),
+            f"{symbol}__history_start_ms": (n,),
+            f"{symbol}__target_start_ms": (n,),
+            f"{symbol}__target_end_ms": (n,),
+        }
+        if windows.ndim != 3 or windows.shape[1:] != (window,
+                                                      N_FEATURES):
+            raise ValueError(
+                f"cache {cache_path} {symbol} windows shape "
+                f"{windows.shape}, expected (n, {window}, "
+                f"{N_FEATURES})")
+        for key, shape in shapes.items():
+            if blob[key].shape != shape:
+                raise ValueError(
+                    f"cache {cache_path} array {key} shape "
+                    f"{blob[key].shape}, expected {shape}")
+        if not np.isfinite(windows).all() or not np.isfinite(
+                blob[f"{symbol}__regime"]).all():
+            raise ValueError(
+                f"cache {cache_path} {symbol} contains nonfinite "
+                "values")
+        session_idx = blob[f"{symbol}__session_idx"]
+        if n and (session_idx.min() < 0
+                  or session_idx.max() >= len(session_ids)):
+            raise ValueError(
+                f"cache {cache_path} {symbol} session_idx out of "
+                f"bounds [0, {len(session_ids)})")
+        for idx in np.unique(session_idx):
+            owner = session_ids[int(idx)][0]
+            if owner != symbol:
+                raise ValueError(
+                    f"cache {cache_path} {symbol} window references "
+                    f"session {session_ids[int(idx)]} owned by "
+                    f"{owner}")
+        hist = blob[f"{symbol}__history_start_ms"]
+        start = blob[f"{symbol}__target_start_ms"]
+        end = blob[f"{symbol}__target_end_ms"]
+        if n and not np.all(start - hist == HISTORY * 1000):
+            raise ValueError(
+                f"cache {cache_path} {symbol} history does not "
+                f"precede its target by exactly {HISTORY} seconds")
+        if n and not np.all(end - start == (window - 1) * 1000):
+            raise ValueError(
+                f"cache {cache_path} {symbol} target is not "
+                f"exactly {window} sampled seconds")
+        if bounds is not None and n and (
+                hist.min() < bounds[0] or end.max() >= bounds[1]):
+            raise ValueError(
+                f"cache {cache_path} {symbol} window timestamps "
+                f"outside frozen {split} UTC bounds {bounds}")
+        ids = window_ids(
+            symbol,
+            [session_ids[int(i)][1] for i in session_idx],
+            blob[f"{symbol}__segment"], start)
+        if len(set(ids)) != len(ids):
+            raise ValueError(
+                f"cache {cache_path} {symbol} has duplicate window "
+                "identities")
+        rec = reconciliation.get(symbol)
+        if not isinstance(rec, dict):
+            raise ValueError(
+                f"cache {cache_path} reconciliation has no "
+                f"{symbol} entry")
+        excluded = int(blob[f"{symbol}__excluded"])
+        if rec.get("retained_windows") != n:
+            raise ValueError(
+                f"cache {cache_path} {symbol} reconciliation "
+                f"retained_windows {rec.get('retained_windows')} "
+                f"disagrees with {n} cached windows")
+        identity_total = sum(
+            rec.get(k, -1) for k in (
+                "retained_windows", "windows_excluded_for_history",
+                "windows_lost_to_segmentation",
+                "windows_excluded_utc_boundary"))
+        if identity_total != rec.get(
+                "potential_windows_before_segmentation"):
+            raise ValueError(
+                f"cache {cache_path} {symbol} reconciliation does "
+                "not sum to potential windows")
+        if excluded != rec.get("windows_excluded_for_history", -1) \
+                + rec.get("windows_excluded_utc_boundary", -1):
+            raise ValueError(
+                f"cache {cache_path} {symbol} excluded count "
+                "disagrees with reconciliation")
+    return prov
+
+
+def read_cache_provenance(blob, cache_path):
     if "__provenance_json" not in blob.files:
         raise ValueError(
             f"cache {cache_path} has no provenance record; it cannot "
             "establish which observations it contains. Delete it and "
             "re-extract")
     prov = json.loads(bytes(blob["__provenance_json"]).decode())
+    if not isinstance(prov, dict):
+        raise ValueError(
+            f"cache {cache_path} provenance is not an object")
+    return prov
+
+
+def validate_cache_blob(blob, cache_path, split, window=WINDOW,
+                        manifest=None, rows=None, symbols=None,
+                        max_per_symbol=None):
+    """Single authoritative cache validation for every loader.
+
+    With a manifest, provenance must match it exactly. Without
+    one (explicitly exploratory loading only), the embedded record
+    must still be complete and internally consistent, and session
+    start dates encoded in session names must fit the split.
+    """
+    prov = read_cache_provenance(blob, cache_path)
     expected = {
         "schema": PROVENANCE_SCHEMA,
         "extraction_revision": EXTRACTION_REVISION,
-        "manifest_sha256": manifest_sha256(manifest),
         "split": split,
-        "symbols": list(symbols) if symbols else None,
-        "max_per_symbol": max_per_symbol,
         "window": int(window),
         "history": HISTORY,
         "feature_schema_hash": feature_schema_hash(),
-        "session_ids": [[r["symbol"], r["session"]] for r in rows],
+        "features": list(FEATURE_NAMES),
+        "regimes": list(REGIME_NAMES),
     }
+    if manifest is not None:
+        expected.update({
+            "manifest_sha256": manifest_sha256(manifest),
+            "symbols": list(symbols) if symbols else None,
+            "max_per_symbol": max_per_symbol,
+            "session_ids": [[r["symbol"], r["session"]]
+                            for r in rows],
+        })
+    else:
+        manifest_sha = prov.get("manifest_sha256")
+        if not isinstance(manifest_sha, str) or len(manifest_sha) != 64:
+            raise ValueError(
+                f"cache {cache_path} provenance manifest_sha256 is "
+                "missing or malformed")
+        allowed = SPLIT_UTC_DATES.get(split, ())
+        for _symbol, session in prov.get("session_ids", []):
+            stamp = session.split("-")[1] if "-" in session else ""
+            if not (len(stamp) == 8 and stamp.isdigit()):
+                raise ValueError(
+                    f"cache {cache_path} session {session!r} does "
+                    "not encode a start date; manifest-free loading "
+                    "cannot verify its split")
+            date = f"{stamp[:4]}-{stamp[4:6]}-{stamp[6:8]}"
+            if allowed and date not in allowed:
+                raise ValueError(
+                    f"cache {cache_path} session {session} date "
+                    f"{date} outside frozen {split} dates")
     for key, want in expected.items():
         if prov.get(key) != want:
             raise ValueError(
                 f"cache {cache_path} provenance mismatch on {key}: "
                 f"cache has {prov.get(key)!r}, requested {want!r}; "
                 "refusing to read a cache of unverified identity")
-    for key, digest in prov.get("array_digests", {}).items():
-        if key not in blob.files:
-            raise ValueError(
-                f"cache {cache_path} is missing array {key}")
-        if array_digest(blob[key]) != digest:
-            raise ValueError(
-                f"cache {cache_path} array {key} digest mismatch; "
-                "the cache contents were altered after extraction")
-    return prov
+    return _validate_cache_structure(blob, cache_path, prov, split,
+                                     window)
+
+
+def _validate_cache(blob, cache_path, manifest, split, rows, symbols,
+                    max_per_symbol, window):
+    return validate_cache_blob(
+        blob, cache_path, split, window=window, manifest=manifest,
+        rows=rows, symbols=symbols, max_per_symbol=max_per_symbol)
 
 
 def _unpack_cache(blob, prov):
@@ -765,6 +1086,9 @@ def load_split_windows(data_root, manifest, split, symbols=None,
             rec[key] += val[key]
         for key, value in out["reconciliation"].items():
             rec[key] = rec.get(key, 0) + value
+        rec["missing_sequence_records"] = rec.get(
+            "missing_sequence_records", 0) + val.get(
+                "missing_sequence_records", 0)
     windows, regimes, excluded, last_state, meta_arrays = {}, {}, {}, {}, {}
     payload = {}
     for symbol in sorted(per_symbol):

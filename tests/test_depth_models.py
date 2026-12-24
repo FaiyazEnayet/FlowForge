@@ -109,7 +109,8 @@ def test_train_checkpoint_resume_and_npz_scoring(arch, tmp_path):
 
     npz_path = str(tmp_path / f"gen-{arch}.npz")
     shapes = export_npz(os.path.join(out, "best.pt"), npz_path,
-                        n_per_symbol=16, fixture=True)
+                        n_per_symbol=16, fixture=True, fixture_n=32,
+                        fixture_seed=4)
     assert shapes == {"BTCUSDT": [16, 60, 12], "ETHUSDT": [16, 60, 12]}
     blob = np.load(npz_path)
     for symbol in ("BTCUSDT", "ETHUSDT"):
@@ -130,18 +131,27 @@ def test_load_train_val_cache_roundtrip(tmp_path):
     def epoch(iso):
         return int(dt.datetime.fromisoformat(iso).timestamp() * 1000)
 
-    _write_session(tmp_path, "BTCUSDT", "s-train",
+    _write_session(tmp_path, "BTCUSDT", "session-20261217-060000-utc",
                    epoch("2026-12-17T06:00:00+00:00"))
-    _write_session(tmp_path, "BTCUSDT", "s-val",
-                   epoch("2026-12-21T00:00:00+00:00"))
+    _write_session(tmp_path, "BTCUSDT", "session-20261221-010000-utc",
+                   epoch("2026-12-21T01:00:00+00:00"))
     manifest = _manifest()
+    manifest["splits"]["train"][0]["session"] = \
+        "session-20261217-060000-utc"
+    manifest["splits"]["val"][0]["session"] = \
+        "session-20261221-010000-utc"
+    manifest["splits"]["val"][0]["start_utc"] = \
+        "2026-12-21T01:00:00+00:00"
     cache_dir = tmp_path / "cache"
     cache_dir.mkdir()
     for split in ("train", "val"):
         load_split_windows(
             str(tmp_path), manifest, split,
             cache_path=str(cache_dir / f"{split}-w60-causal.npz"))
-    loaded_train, loaded_val = load_train_val(cache_dir=str(cache_dir))
+    with pytest.raises(ValueError, match="official cache loading"):
+        load_train_val(cache_dir=str(cache_dir))
+    loaded_train, loaded_val = load_train_val(
+        cache_dir=str(cache_dir), exploratory=True)
     assert loaded_train["BTCUSDT"]["windows"].shape[1:] == (60, 12)
     assert loaded_val["BTCUSDT"]["regimes"].shape[1] == 4
     assert loaded_train["BTCUSDT"]["ordered_window_ids_hash"]
@@ -149,10 +159,11 @@ def test_load_train_val_cache_roundtrip(tmp_path):
     import shutil
     shutil.copy(cache_dir / "val-w60-causal.npz",
                 cache_dir / "train-w60-causal.npz")
-    with pytest.raises(ValueError, match="provenance mismatch"):
-        load_train_val(cache_dir=str(cache_dir))
+    with pytest.raises(ValueError, match="outside frozen"):
+        load_train_val(cache_dir=str(cache_dir), exploratory=True)
     with pytest.raises(FileNotFoundError):
-        load_train_val(cache_dir=str(tmp_path / "missing"))
+        load_train_val(cache_dir=str(tmp_path / "missing"),
+                       exploratory=True)
 
 
 @pytest.mark.parametrize("arch", ["flow", "transformer"])

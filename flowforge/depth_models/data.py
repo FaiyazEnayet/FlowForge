@@ -26,7 +26,8 @@ from ..bench.data import (EXTRACTION_REVISION, FEATURE_NAMES,
                           canonical_json_sha256, load_manifest,
                           load_split_windows, manifest_sha256,
                           ordered_ids_hash, regime_summary,
-                          split_sessions, window_ids)
+                          split_sessions, validate_cache_blob,
+                          window_ids)
 
 SYMBOLS = ("BTCUSDT", "ETHUSDT")
 __all__ = ["SYMBOLS", "REGIME_NAMES", "regime_summary", "Normalizer",
@@ -158,18 +159,25 @@ def _attach_identity(split_data, manifest, split, meta):
 
 
 def load_train_val(cache_dir=None, data_root=None, manifest_path=None,
-                   jobs=1):
+                   jobs=1, exploratory=False):
     """Return (train_split, val_split) with causal regimes.
 
-    Cache mode reads train-w60-causal.npz / val-w60-causal.npz and
-    enforces embedded provenance: split identity, extraction
-    revision, feature schema, session list, and array digests.
-    When manifest_path is also given, caches must match that exact
-    manifest; without it, train and validation caches must still
-    share one manifest hash and disjoint session lists, so a
+    Cache mode reads train-w60-causal.npz / val-w60-causal.npz.
+    Official loading requires the split manifest alongside the
+    cache so provenance is checked against the frozen manifest
+    through the single authoritative validation path. Manifest-
+    free cache loading is explicitly exploratory only
+    (exploratory=True): embedded provenance must still be complete
+    and internally consistent, and train/validation caches must
+    share one manifest hash with disjoint session lists, so a
     validation cache copied into the training slot is rejected.
     There is deliberately no test argument.
     """
+    if cache_dir and not manifest_path and not exploratory:
+        raise ValueError(
+            "official cache loading requires --manifest alongside "
+            "the cache; pass exploratory=True only for explicitly "
+            "exploratory work that cannot enter the gate")
     if cache_dir:
         manifest = load_manifest(manifest_path) if manifest_path \
             else None
@@ -227,55 +235,18 @@ def load_train_val(cache_dir=None, data_root=None, manifest_path=None,
 
 
 def _load_cache_without_manifest(path, split):
-    """Cache load when no manifest file is at hand (PC runbook).
+    """Exploratory cache load when no manifest file is at hand.
 
-    Provenance is still mandatory: split identity, revision, schema,
-    session dates, and digests are verified from the embedded
-    record, and the caller cross-checks train against validation.
+    Uses the same fail-closed validation as the manifest path
+    (complete digest set, structural checks, split dates from
+    session names); only the manifest-hash comparison is absent,
+    which is why this path is exploratory only.
     """
-    import json as _json
-
-    from ..bench.data import (PROVENANCE_SCHEMA, SPLIT_UTC_DATES,
-                              feature_schema_hash)
     with np.load(path) as blob:
-        if "__provenance_json" not in blob.files:
-            raise ValueError(
-                f"cache {path} has no provenance record; delete it "
-                "and re-extract")
-        prov = _json.loads(bytes(blob["__provenance_json"]).decode())
-        checks = {
-            "schema": PROVENANCE_SCHEMA,
-            "extraction_revision": EXTRACTION_REVISION,
-            "split": split,
-            "window": WINDOW,
-            "feature_schema_hash": feature_schema_hash(),
-        }
-        for key, want in checks.items():
-            if prov.get(key) != want:
-                raise ValueError(
-                    f"cache {path} provenance mismatch on {key}: "
-                    f"{prov.get(key)!r} vs {want!r}")
-        for key, digest in prov.get("array_digests", {}).items():
-            if key not in blob.files \
-                    or array_digest(blob[key]) != digest:
-                raise ValueError(
-                    f"cache {path} array {key} digest mismatch")
-        # Session ids encode start dates; verify split dates.
-        allowed = SPLIT_UTC_DATES.get(split, ())
-        for _symbol, session in prov["session_ids"]:
-            stamp = session.split("-")[1] if "-" in session else ""
-            if not (len(stamp) == 8 and stamp.isdigit()):
-                continue
-            date = f"{stamp[:4]}-{stamp[4:6]}-{stamp[6:8]}"
-            if allowed and date not in allowed:
-                raise ValueError(
-                    f"cache {path} session {session} date {date} "
-                    f"outside frozen {split} dates")
+        prov = validate_cache_blob(blob, path, split)
         split_data = {}
         session_names = [s for _sym, s in prov["session_ids"]]
-        for key in blob.files:
-            if "__" in key:
-                continue
+        for key in sorted({row[0] for row in prov["session_ids"]}):
             entry = {"windows": blob[key],
                      "regimes": blob[f"{key}__regime"],
                      "provenance": prov,

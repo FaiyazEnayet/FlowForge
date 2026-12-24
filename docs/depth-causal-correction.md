@@ -191,7 +191,7 @@ What changed:
   identity checks, and seed aggregation. Checkpoint selection
   evaluates all validation windows. Conditional missing support is
   recorded, marks a candidate gate-ineligible, and is charged a
-  deterministic lower bound instead of a silent zero. Raw versus
+  deterministic missing-support scoring convention instead of a silent zero. Raw versus
   projected validity and physical consistency residuals are
   reported. Generated exports carry a provenance sidecar and
   official scoring rejects unpaired arrays. A strict preflight
@@ -245,3 +245,18 @@ retrieval k=1; chunk-copy is a sanity hurdle, not the gate margin.
 Causal retrieval still beats chunk-copy and causal persistence on
 both symbols, and the oracle diagnostic remains lower, as expected
 for information no generator has.
+
+## Re-audit addendum (head 9c02fe02)
+
+A second external audit verified the corrections above and
+reproduced fail-open safeguards in official scoring, gate
+identity, cache digest completeness, snapshot timing, and
+checkpoint-selection eligibility, plus strict-JSON, zero-trade
+precedence, CUDA resume device, experiment identity, and
+preflight findings. All are fixed with regression tests; the
+finding-by-finding map, incidence counts, and recomputation note
+are in docs/depth-audit-response.md. Rebuilt caches are
+array-identical to the previous caches, window counts and all 16
+validation composites are unchanged, and the only numeric changes
+are zero-trade physical-consistency diagnostics for the projected
+VAR diagnostic. Test untouched.
