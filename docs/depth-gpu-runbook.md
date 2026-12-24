@@ -38,6 +38,7 @@ They are feature windows, not raw recordings, and stay off git.
     depth-cache/train-w60-causal.npz
     depth-cache/val-w60-causal.npz
     depth-cache/split-manifest.json
+    depth-cache/campaign-manifest.json
 
 ## 4. Smoke test both tracks
 
@@ -78,7 +79,7 @@ no_eligible_checkpoint and no best.pt.
 
 Before training, run the strict preflight and stop if it fails:
 
-    python -m flowforge.bench preflight --manifest depth-cache/split-manifest.json --cache-dir depth-cache --expected-manifest-sha256 <hash-from-bundle> --baseline-report examples/depth_benchmark_val_results.json
+    python -m flowforge.bench preflight --manifest depth-cache/split-manifest.json --cache-dir depth-cache --campaign-manifest depth-cache/campaign-manifest.json --baseline-report examples/depth_benchmark_val_results.json
 
 If power cuts or the run stops, resume from last.pt, never best.pt:
 
@@ -97,8 +98,14 @@ CUDA resume warning: generator states are converted to CPU byte
 tensors on restore and checkpoints load to CPU first, but the
 interrupted-GPU-run path has not yet been verified on the RTX
 3070 with AMP enabled. Until that on-PC check passes, discard
-interrupted GPU runs and restart them from their original seeds;
-do not include resumed GPU results in the primary campaign.
+interrupted GPU runs and restart them from their registered
+training seeds; do not include resumed GPU results in the primary
+campaign. Keep the discarded attempt directory and its
+registry.jsonl: the registry records the attempt, and the restart
+is a fresh attempt under the same registered seed, never a silent
+replacement. Primary budget comparisons use fresh runs; a resumed
+extension carries its registered best checkpoint forward verified,
+or refuses to resume.
 
 ## 6. Generate and score
 
@@ -111,9 +118,11 @@ Generation first verifies the checkpoint training, validation,
 and normalizer fingerprints against the supplied data, then writes
 a provenance sidecar beside each npz (gen-flow.npz.manifest.json)
 binding the stored arrays by digest to the checkpoint, experiment,
-sampling seed, population, and conditioning. Official scoring
-recomputes the digests and rejects reordered or modified arrays,
-incomplete sidecars, fixture exports, and tiled conditioning.
+training seed, sampling seed, input mode, population, and
+conditioning. Generate only from best.pt, the registered selected
+checkpoint: official scoring rejects last.pt exports, exploratory
+training ancestry, reordered or modified arrays, incomplete
+sidecars, fixture exports, and tiled conditioning.
 
 ## 7. Send back
 
@@ -135,4 +144,4 @@ components no worse than causal regime retrieval, and at least
 retrieval. If neither track clears it, neither scales. All earlier
 cache files and bundles are obsolete; use only the provenance
 cache files listed in step 3, rebuilt under extraction revision
-depth-extract-v2.
+depth-extract-v3.

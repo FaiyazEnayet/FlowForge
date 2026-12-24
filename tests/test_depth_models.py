@@ -131,17 +131,23 @@ def test_load_train_val_cache_roundtrip(tmp_path):
     def epoch(iso):
         return int(dt.datetime.fromisoformat(iso).timestamp() * 1000)
 
-    _write_session(tmp_path, "BTCUSDT", "session-20261217-060000-utc",
-                   epoch("2026-12-17T06:00:00+00:00"))
-    _write_session(tmp_path, "BTCUSDT", "session-20261221-010000-utc",
-                   epoch("2026-12-21T01:00:00+00:00"))
+    for symbol in ("BTCUSDT", "ETHUSDT"):
+        _write_session(tmp_path, symbol,
+                       "session-20261217-060000-utc",
+                       epoch("2026-12-17T06:00:00+00:00"))
+        _write_session(tmp_path, symbol,
+                       "session-20261221-010000-utc",
+                       epoch("2026-12-21T01:00:00+00:00"))
     manifest = _manifest()
-    manifest["splits"]["train"][0]["session"] = \
-        "session-20261217-060000-utc"
-    manifest["splits"]["val"][0]["session"] = \
-        "session-20261221-010000-utc"
-    manifest["splits"]["val"][0]["start_utc"] = \
-        "2026-12-21T01:00:00+00:00"
+    for split, session, start in (
+            ("train", "session-20261217-060000-utc",
+             "2026-12-17T06:00:00+00:00"),
+            ("val", "session-20261221-010000-utc",
+             "2026-12-21T01:00:00+00:00")):
+        manifest["splits"][split] = [
+            {"symbol": symbol, "session": session,
+             "start_utc": start}
+            for symbol in ("BTCUSDT", "ETHUSDT")]
     cache_dir = tmp_path / "cache"
     cache_dir.mkdir()
     for split in ("train", "val"):

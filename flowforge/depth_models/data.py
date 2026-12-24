@@ -59,6 +59,39 @@ def split_fingerprint(split):
     return canonical_json_sha256(payload)
 
 
+def split_ancestry(train_split, val_split):
+    """Immutable (input_mode, manifest_sha256) for a train/val pair.
+
+    Every entry must declare the same input mode; official mode
+    additionally requires one identical verified manifest hash
+    across both splits. Missing or mixed ancestry raises: a
+    checkpoint must never acquire official status by omission.
+    """
+    modes = set()
+    manifests = set()
+    for split in (train_split, val_split):
+        for symbol, entry in split.items():
+            mode = entry.get("input_mode")
+            if mode not in ("official", "exploratory", "fixture"):
+                raise ValueError(
+                    f"{symbol} input_mode {mode!r} is missing or "
+                    "unknown; training ancestry must be declared")
+            modes.add(mode)
+            manifests.add(entry.get("manifest_sha256"))
+    if len(modes) != 1:
+        raise ValueError(
+            f"mixed input modes {sorted(modes)} across train and "
+            "validation; ancestry cannot be established")
+    mode = modes.pop()
+    if mode == "official":
+        if len(manifests) != 1 or None in manifests:
+            raise ValueError(
+                "official training requires one verified manifest "
+                f"hash across both splits; got {manifests}")
+        return mode, manifests.pop()
+    return mode, (manifests.pop() if len(manifests) == 1 else None)
+
+
 def normalizer_fingerprint(normalizer):
     return canonical_json_sha256(normalizer.to_dict())
 
@@ -127,6 +160,11 @@ def physical_projection(windows):
 
 
 def _check(split_data, split):
+    if sorted(split_data) != sorted(SYMBOLS):
+        raise ValueError(
+            f"{split} symbols {sorted(split_data)} are not exactly "
+            f"the registered {list(SYMBOLS)}; a missing asset "
+            "cannot enter training or selection")
     for symbol, entry in split_data.items():
         w, r = entry["windows"], entry["regimes"]
         if w.ndim != 3 or w.shape[1] != WINDOW or w.shape[2] != len(FEATURE_NAMES):
@@ -154,6 +192,8 @@ def _attach_identity(split_data, manifest, split, meta):
             entry["window_ids"])
         entry["conditioning_hash"] = array_digest(entry["regimes"])
         entry["provenance"] = meta["provenance"]
+        entry["input_mode"] = "official"
+        entry["manifest_sha256"] = manifest_sha256(manifest)
         entry["last_history_state"] = meta["last_history_state"][symbol]
     return split_data
 
@@ -250,6 +290,8 @@ def _load_cache_without_manifest(path, split):
             entry = {"windows": blob[key],
                      "regimes": blob[f"{key}__regime"],
                      "provenance": prov,
+                     "input_mode": "exploratory",
+                     "manifest_sha256": prov["manifest_sha256"],
                      "last_history_state": blob[f"{key}__last_state"]}
             sessions = [session_names[i]
                         for i in blob[f"{key}__session_idx"]]
@@ -286,7 +328,9 @@ def fixture_windows(n=64, seed=0):
             history[:, :, 4] = np.tanh(history[:, :, 4])
             history[:, :, 8] = np.abs(history[:, :, 8]) + 2.0
             by_symbol[symbol] = {"windows": x,
-                                 "regimes": regime_summary(history)}
+                                 "regimes": regime_summary(history),
+                                 "input_mode": "fixture",
+                                 "manifest_sha256": None}
         out[split] = by_symbol
     return out["train"], out["val"]
 

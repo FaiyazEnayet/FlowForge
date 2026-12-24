@@ -38,7 +38,7 @@ from .data import (EXTRACTION_REVISION, FEATURE_NAMES, HISTORY,
 from .metrics import METRIC_REVISION, projection_report, score_windows
 from .strict_json import dump_strict, loads_strict
 
-GENERATED_SIDECAR_SCHEMA = "flowforge-depth-generated-v2"
+GENERATED_SIDECAR_SCHEMA = "flowforge-depth-generated-v3"
 # Complete sidecar schema required for official scoring. Every
 # field must be present and well-formed; a minimal context-only
 # sidecar is exploratory evidence, never official pairing.
@@ -50,6 +50,9 @@ SIDECAR_REQUIRED_FIELDS = (
     "gen_steps", "number_of_windows", "array_digests",
     "tiled_conditioning", "fixture", "projection_report",
     "symbols", "metric_revision", "extraction_revision",
+    "input_mode", "export_input_mode",
+    "training_manifest_sha256", "training_seed",
+    "checkpoint_role", "arch",
 )
 
 BASELINE_CONDITIONING = {
@@ -83,7 +86,7 @@ def _identity(manifest, split, meta, windows, max_per_symbol=None):
     rows = split_sessions(manifest, split,
                           max_per_symbol=max_per_symbol)
     session_names = [r["session"] for r in rows]
-    ids_hash, conditioning_hash = {}, {}
+    ids_hash, conditioning_hash, target_hash = {}, {}, {}
     for symbol in sorted(windows):
         wm = meta["window_meta"][symbol]
         sessions = [session_names[i] for i in wm["session_idx"]]
@@ -91,6 +94,10 @@ def _identity(manifest, split, meta, windows, max_per_symbol=None):
             symbol, sessions, wm["segment_ids"], wm["target_start_ms"]))
         conditioning_hash[symbol] = array_digest(
             meta["regimes"][symbol])
+        # Bind the actual target values, not only their ids and
+        # conditioning: changing targets while preserving window
+        # identities and regimes changes this hash.
+        target_hash[symbol] = array_digest(windows[symbol])
     return {
         "manifest_sha256": manifest_sha256(manifest),
         "split": split,
@@ -99,6 +106,7 @@ def _identity(manifest, split, meta, windows, max_per_symbol=None):
         "symbols": sorted(windows),
         "ordered_window_ids_hash": ids_hash,
         "conditioning_hash": conditioning_hash,
+        "target_array_hash": target_hash,
     }
 
 
@@ -136,6 +144,34 @@ def _validate_official_sidecar(sidecar, identity, real_by_symbol,
             "tiled or truncated conditioning cannot be scored "
             "officially; official pairing is one generated window "
             "per validation window")
+    if sidecar["input_mode"] != "official":
+        problems.append(
+            f"sidecar input_mode {sidecar['input_mode']!r} is not "
+            "'official'; exploratory or fixture training ancestry "
+            "cannot acquire official status at export")
+    if sidecar["export_input_mode"] != "official":
+        problems.append(
+            f"sidecar export_input_mode "
+            f"{sidecar['export_input_mode']!r} is not 'official'; "
+            "official exports require manifest-backed data")
+    if sidecar["checkpoint_role"] != "best":
+        problems.append(
+            f"sidecar checkpoint_role "
+            f"{sidecar['checkpoint_role']!r} is not 'best'; only "
+            "the registered selected checkpoint may be scored "
+            "officially, never last.pt")
+    if sidecar["training_manifest_sha256"] \
+            != identity["manifest_sha256"]:
+        problems.append(
+            "training_manifest_sha256 mismatch; the checkpoint "
+            "was not trained under the scored manifest")
+    if sidecar["arch"] not in ("flow", "transformer"):
+        problems.append(
+            f"sidecar arch {sidecar['arch']!r} is not a registered "
+            "architecture")
+    if not isinstance(sidecar["training_seed"], int) \
+            or isinstance(sidecar["training_seed"], bool):
+        problems.append("training_seed missing or not an integer")
     if sidecar["condition_source"] != identity["split"]:
         problems.append(
             f"condition_source {sidecar['condition_source']!r} is "
@@ -303,6 +339,7 @@ def run_benchmark(data_root, manifest_path, split="val", seed=0, jobs=1,
     identity = _identity(manifest, split, real_meta, real_by_symbol,
                          max_per_symbol)
     sidecar = None
+    train_identity = None
     if synthetic_npz:
         results, sidecar = _score_synthetic(
             real_by_symbol, real_meta, identity, synthetic_npz, official)
@@ -314,6 +351,8 @@ def run_benchmark(data_root, manifest_path, split="val", seed=0, jobs=1,
     else:
         from ..depth_models.data import physical_projection
         train_by_symbol, train_meta = load("train")
+        train_identity = _identity(manifest, "train", train_meta,
+                                   train_by_symbol, max_per_symbol)
         results = {}
         for symbol, real in real_by_symbol.items():
             train = train_by_symbol[symbol]
@@ -355,6 +394,7 @@ def run_benchmark(data_root, manifest_path, split="val", seed=0, jobs=1,
         "extraction_revision": EXTRACTION_REVISION,
         "scoring_mode": scoring_mode,
         "identity": identity,
+        "train_identity": train_identity,
         "history_steps": HISTORY,
         "regime_features": list(REGIME_NAMES),
         "excluded_windows_no_clean_history": real_meta.get("excluded"),

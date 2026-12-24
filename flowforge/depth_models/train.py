@@ -37,7 +37,8 @@ from ..bench.metrics import METRIC_REVISION, projection_report, \
 from ..bench.strict_json import dumps_strict
 from .data import (SYMBOLS, Normalizer, WindowBatcher, fixture_windows,
                    load_train_val, normalizer_fingerprint,
-                   physical_projection, split_fingerprint, split_regimes,
+                   physical_projection, split_ancestry, split_fingerprint,
+                   split_regimes,
                    split_windows)
 from .models import build_model
 
@@ -160,6 +161,11 @@ def evaluation_eligible(scores):
     every registered asset is explicitly estimable with finite
     components. An inestimable lower composite never wins."""
     reasons = []
+    if sorted(scores) != sorted(SYMBOLS):
+        reasons.append(
+            f"evaluation symbols {sorted(scores)} are not exactly "
+            f"the registered {list(SYMBOLS)}; empty, partial, or "
+            "extra-asset evaluations can never become best")
     for symbol, score in sorted(scores.items()):
         if score.get("estimable") is not True:
             reasons.append(
@@ -213,7 +219,11 @@ def lineage_id(cfg, train_split, val_split, model_config, device):
     included in experiment_id, so an 8k, 20k, and 40k run share a
     lineage but never an experiment identity.
     """
+    input_mode, manifest_sha = split_ancestry(train_split, val_split)
     return canonical_json_sha256({
+        "input_mode": input_mode,
+        "training_manifest_sha256": manifest_sha,
+        "training_seed": cfg["seed"],
         "arch": cfg["arch"],
         "config": {k: cfg.get(k) for k in sorted(DEFAULTS)
                    if k not in RESUME_MUTABLE_KEYS},
@@ -301,6 +311,8 @@ def train(cfg, train_split, val_split, out_dir, resume=None,
     opt = torch.optim.AdamW(model.parameters(), lr=cfg["lr"],
                             weight_decay=1e-4)
     scaler = torch.amp.GradScaler("cuda", enabled=device == "cuda")
+    input_mode, training_manifest_sha = split_ancestry(
+        train_split, val_split)
     lin_id = lineage_id(cfg, train_split, val_split,
                         model.config(), device)
     exp_id = experiment_id(cfg, train_split, val_split,
@@ -324,7 +336,8 @@ def train(cfg, train_split, val_split, out_dir, resume=None,
                     "best_step", "stale", "elapsed_seconds", "rng",
                     "scaler", "data_fingerprint", "experiment_id",
                     "lineage_id", "config", "model_config",
-                    "normalizer", "symbols")
+                    "normalizer", "symbols", "input_mode",
+                    "training_manifest_sha256", "training_seed")
         missing = [k for k in required if k not in blob]
         if missing:
             raise ValueError(
@@ -354,6 +367,17 @@ def train(cfg, train_split, val_split, out_dir, resume=None,
                 "normalizer changed since the checkpoint")
         if blob["symbols"] != batcher.symbols:
             raise ValueError("resume symbol list mismatch")
+        if blob["input_mode"] != input_mode \
+                or blob["training_manifest_sha256"] \
+                != training_manifest_sha \
+                or blob["training_seed"] != cfg["seed"]:
+            raise ValueError(
+                "resume ancestry mismatch: checkpoint input_mode "
+                f"{blob['input_mode']!r} / manifest "
+                f"{blob['training_manifest_sha256']!r} / training "
+                f"seed {blob['training_seed']!r} vs requested "
+                f"{input_mode!r} / {training_manifest_sha!r} / "
+                f"{cfg['seed']!r}")
         model.load_state_dict(blob["model"])
         opt.load_state_dict(blob["optimizer"])
         scaler.load_state_dict(blob["scaler"])
@@ -368,6 +392,33 @@ def train(cfg, train_split, val_split, out_dir, resume=None,
         # Restore randomness last, immediately before the next
         # stochastic operation, so continuation is exact.
         _restore_rng(blob["rng"], batcher)
+        if best_step is not None and not os.path.exists(
+                os.path.join(out_dir, "best.pt")):
+            # Inherited best metadata without the checkpoint file
+            # would let a summary claim a selected checkpoint the
+            # run directory does not contain. Copy the registered
+            # best from beside the resume checkpoint, verified,
+            # or refuse the resume.
+            parent_best = os.path.join(
+                os.path.dirname(os.path.abspath(resume)), "best.pt")
+            if not os.path.exists(parent_best):
+                raise ValueError(
+                    "resume inherits best_step "
+                    f"{best_step} but no best.pt exists beside "
+                    f"{resume} or in {out_dir}; refusing to claim "
+                    "a selected checkpoint that is not present. "
+                    "Use a fresh run for primary comparisons")
+            best_blob = torch.load(parent_best, map_location="cpu",
+                                   weights_only=False)
+            if best_blob.get("step") != best_step \
+                    or best_blob.get("lineage_id") != lin_id \
+                    or best_blob.get("checkpoint_role") != "best":
+                raise ValueError(
+                    "parent best.pt does not match the inherited "
+                    "best step, lineage, and checkpoint role")
+            import shutil
+            shutil.copyfile(parent_best,
+                            os.path.join(out_dir, "best.pt"))
         _registry(out_dir, {"event": "resumed",
                             "experiment_id": exp_id,
                             "lineage_id": lin_id,
@@ -390,6 +441,10 @@ def train(cfg, train_split, val_split, out_dir, resume=None,
                         "source_snapshot_sha256":
                             source_snapshot_sha256(),
                         "arch": cfg["arch"],
+                        "input_mode": input_mode,
+                        "training_manifest_sha256":
+                            training_manifest_sha,
+                        "training_seed": cfg["seed"],
                         "device": device, "params": n_params,
                         "config": {k: cfg[k] for k in DEFAULTS
                                    if k in cfg},
@@ -427,6 +482,12 @@ def train(cfg, train_split, val_split, out_dir, resume=None,
                    "batch_index_history": batch_index_history,
                    "config": cfg, "model_config": model.config(),
                    "normalizer": normalizer.to_dict(),
+                   "input_mode": input_mode,
+                   "training_manifest_sha256":
+                       training_manifest_sha,
+                   "training_seed": cfg["seed"],
+                   "checkpoint_role": (
+                       "best" if tag == "best.pt" else "last"),
                    "symbols": batcher.symbols}
         atomic_save(payload, os.path.join(out_dir, tag))
         if tag.startswith("ckpt-step"):
@@ -510,12 +571,21 @@ def train(cfg, train_split, val_split, out_dir, resume=None,
     save(step, "last.pt")
     status = ("completed" if best_step is not None
               else "no_eligible_checkpoint")
+    best_path = os.path.join(out_dir, "best.pt")
+    best_sha = None
+    if best_step is not None and os.path.exists(best_path):
+        with open(best_path, "rb") as fh:
+            best_sha = hashlib.sha256(fh.read()).hexdigest()
     summary = {"arch": cfg["arch"], "steps": step, "params": n_params,
                "status": status,
                "best_val_composite": (best if best_step is not None
                                       else None),
                "best_step": best_step,
+               "best_checkpoint_sha256": best_sha,
                "device": device, "experiment_id": exp_id,
+               "input_mode": input_mode,
+               "training_manifest_sha256": training_manifest_sha,
+               "training_seed": cfg["seed"],
                "lineage_id": lin_id, "attempt_id": attempt_id,
                "parent_attempt_id": parent_attempt_id,
                "parent_experiment_id": parent_experiment_id,
@@ -548,7 +618,7 @@ def export_npz(checkpoint, out_path, n_per_symbol=None, seed=0,
     fingerprints are verified against the supplied data, so a
     checkpoint trained elsewhere cannot acquire this dataset's
     provenance. The sidecar (out_path + ".manifest.json", schema
-    flowforge-depth-generated-v2) binds the stored arrays by
+    flowforge-depth-generated-v3) binds the stored arrays by
     digest to the split manifest, ordered window ids, conditioning
     hash, checkpoint hash, experiment and lineage identity, config
     hash, and sampling seed. Official benchmark scoring rejects
@@ -562,12 +632,41 @@ def export_npz(checkpoint, out_path, n_per_symbol=None, seed=0,
                       weights_only=False)
     for key in ("config", "model_config", "model", "normalizer",
                 "data_fingerprint", "experiment_id", "lineage_id",
-                "step"):
+                "step", "input_mode", "training_manifest_sha256",
+                "training_seed", "checkpoint_role"):
         if key not in blob:
             raise ValueError(
                 f"checkpoint {checkpoint} lacks {key!r}; it cannot "
                 "establish export provenance")
     cfg = blob["config"]
+    if blob["checkpoint_role"] == "best":
+        # Bind admission to the registered selected checkpoint:
+        # the run summary beside best.pt must name this exact
+        # file hash, step, and experiment. A relabeled last.pt
+        # or an edited checkpoint does not match.
+        summary_path = os.path.join(
+            os.path.dirname(os.path.abspath(checkpoint)),
+            "summary.json")
+        if not os.path.exists(summary_path):
+            raise ValueError(
+                "export rejected: best checkpoint has no run "
+                "summary beside it; registered selection cannot "
+                "be established")
+        with open(summary_path) as fh:
+            summary = json.load(fh)
+        with open(checkpoint, "rb") as fh:
+            actual_sha = hashlib.sha256(fh.read()).hexdigest()
+        if summary.get("status") != "completed" \
+                or summary.get("best_step") != blob["step"] \
+                or summary.get("experiment_id") \
+                != blob["experiment_id"] \
+                or summary.get("best_checkpoint_sha256") \
+                != actual_sha:
+            raise ValueError(
+                "export rejected: checkpoint does not match the "
+                "registered selected best checkpoint in the run "
+                "summary (status, best_step, experiment, or "
+                "file hash)")
     if fixture:
         train_split, val_split = fixture_windows(
             n=fixture_n,
@@ -576,6 +675,8 @@ def export_npz(checkpoint, out_path, n_per_symbol=None, seed=0,
         train_split, val_split = load_train_val(
             cache_dir=cache_dir, data_root=data_root,
             manifest_path=manifest_path, exploratory=exploratory)
+    export_input_mode, export_manifest_sha = split_ancestry(
+        train_split, val_split)
     supplied = {
         "train": split_fingerprint(train_split),
         "val": split_fingerprint(val_split),
@@ -628,7 +729,14 @@ def export_npz(checkpoint, out_path, n_per_symbol=None, seed=0,
     exact_pairing = regime_source == "val" and all(
         counts[s] == len(val_split[s]["windows"]) for s in stored)
     sidecar = {
-        "schema": "flowforge-depth-generated-v2",
+        "schema": "flowforge-depth-generated-v3",
+        "input_mode": blob["input_mode"],
+        "export_input_mode": export_input_mode,
+        "training_manifest_sha256":
+            blob["training_manifest_sha256"],
+        "training_seed": blob["training_seed"],
+        "checkpoint_role": blob["checkpoint_role"],
+        "arch": cfg["arch"],
         "condition_source": regime_source,
         "manifest_sha256": manifest_sha,
         "ordered_window_ids_hash": ids_hash,

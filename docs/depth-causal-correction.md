@@ -1,7 +1,11 @@
 # Depth benchmark causal conditioning correction
 
-Registered Dec 24, 2026, before any depth model was trained or any
-model result inspected. This record preserves the original protocol,
+Registered Dec 24, 2026, before the official corrected-model
+comparison. Two discarded 250-step development measurements on the
+pre-correction cache were observed earlier that day; they are
+infrastructure profiling only, never architecture selection, and no
+claim is made that no earlier neural validation numbers were seen.
+This record preserves the original protocol,
 describes the flaw, and freezes the corrected protocol that replaces
 it for the bake-off gate.
 
@@ -260,3 +264,25 @@ array-identical to the previous caches, window counts and all 16
 validation composites are unchanged, and the only numeric changes
 are zero-trade physical-consistency diagnostics for the projected
 VAR diagnostic. Test untouched.
+
+## Third audit addendum: structural official path
+
+Registered Dec 24, 2026 after a third external audit of draft
+PR #90 (head f29b86b2) returned FIX FIRST. No official training
+had started; test untouched. Extraction revision is now
+depth-extract-v3: duplicate-only depth groups before snapshot
+synchronization emit no samples and cannot maintain continuity.
+Incidence on train and validation: zero stale groups before
+synchronization, rebuilt caches array-identical, populations and
+all 16 validation baseline composites unchanged (causal retrieval
+k=1 BTC 0.0232, ETH 0.0705). The gate now consumes complete
+scoring reports over a registered training seed panel with a
+registered sampling seed; exploratory training ancestry and
+last.pt exports are structurally ineligible; checkpoint
+eligibility requires exactly both registered assets; preflight
+validates against a frozen campaign manifest anchoring protocol,
+manifest, array fingerprints including target values, baseline
+report hash, and seed panel. Entrypoints, invariants, and attack
+tests: docs/depth-official-path.md and
+tests/test_depth_official_path.py. Full mapping:
+docs/depth-audit-response.md.

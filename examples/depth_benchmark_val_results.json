@@ -3,13 +3,13 @@
   "confirmation_authorization": null,
   "protocol": "causal conditioning plus Dec 24 2026 audit fixes; docs/depth-causal-correction.md",
   "metric_revision": "depth-metrics-v2",
-  "extraction_revision": "depth-extract-v2",
+  "extraction_revision": "depth-extract-v3",
   "scoring_mode": "baselines",
   "identity": {
     "manifest_sha256": "1c795ecb6cdf36154b74d3638f371c5f0200c21da814c2cc44730fc5c69621f6",
     "split": "val",
     "metric_revision": "depth-metrics-v2",
-    "extraction_revision": "depth-extract-v2",
+    "extraction_revision": "depth-extract-v3",
     "symbols": [
       "BTCUSDT",
       "ETHUSDT"
@@ -22,7 +22,33 @@
       "BTCUSDT": "19836cb83d9d5f8d1f1da53f92a42bfbffd4ab7b7dcce0e6b366d7e7c0a619f3",
       "ETHUSDT": "cfdcf18bcca2f2e00feef1e3bffe8ccb0a1e3b256fe680f875f0624cd59593c7"
     },
+    "target_array_hash": {
+      "BTCUSDT": "a0fb9e48b0ef683b96aa9f6a015f2a13718cb9af157ca3e38624fe7af951246d",
+      "ETHUSDT": "43674f83dc59fa76856c70d7bfd07a4eebea1bb2810a22e664fadebe7f30fe61"
+    },
     "scoring_mode": "baselines"
+  },
+  "train_identity": {
+    "manifest_sha256": "1c795ecb6cdf36154b74d3638f371c5f0200c21da814c2cc44730fc5c69621f6",
+    "split": "train",
+    "metric_revision": "depth-metrics-v2",
+    "extraction_revision": "depth-extract-v3",
+    "symbols": [
+      "BTCUSDT",
+      "ETHUSDT"
+    ],
+    "ordered_window_ids_hash": {
+      "BTCUSDT": "45049bc401cf7de4eb639bba005a071a7bf6d59b43273b0f35c85d8e9d3f6dac",
+      "ETHUSDT": "429d4b4e2fe86f5d904e767940de6fc403e3c11cb1c623b6f61118e71acb894f"
+    },
+    "conditioning_hash": {
+      "BTCUSDT": "e85b3aba72d39804f1952ac4e87477c186cfe478c660d1c3e2fd0ec7a1350d41",
+      "ETHUSDT": "a75ec514c28db6c4ae44c3824f13239e56ac69a4199d7846a9265904280d0322"
+    },
+    "target_array_hash": {
+      "BTCUSDT": "ef5879bb6331d6e9e813f7c19c6f4962456cc7905ca853d2c80875711aed926e",
+      "ETHUSDT": "40b9c654104e49cf764d561e8ccdeea2303b3d0dc29575d526973539a2ff4907"
+    }
   },
   "history_steps": 60,
   "regime_features": [
@@ -37,38 +63,48 @@
   },
   "reconciliation": {
     "BTCUSDT": {
+      "aligned_windows": 1415,
+      "dropped_unsynced_updates": 0,
+      "duplicate_only_groups": 0,
       "eligible_source_sessions": 24,
-      "source_seconds": 86315,
-      "invalid_sample_seconds": 0,
-      "recovery_breaks": 1,
+      "equal_timestamp_updates": 0,
       "event_gap_breaks": 0,
       "invalid_breaks": 0,
-      "sequence_breaks": 0,
-      "valid_seconds": 86315,
+      "invalid_sample_seconds": 0,
+      "missing_sequence_records": 0,
       "potential_windows_before_segmentation": 1415,
-      "aligned_windows": 1415,
-      "windows_lost_to_segmentation": 0,
+      "recovery_breaks": 1,
+      "retained_windows": 1380,
+      "sequence_breaks": 0,
+      "source_seconds": 86315,
+      "stale_groups_before_sync": 0,
+      "stale_updates_before_sync": 0,
+      "valid_seconds": 86315,
       "windows_excluded_for_history": 25,
       "windows_excluded_utc_boundary": 10,
-      "retained_windows": 1380,
-      "missing_sequence_records": 0
+      "windows_lost_to_segmentation": 0
     },
     "ETHUSDT": {
+      "aligned_windows": 1415,
+      "dropped_unsynced_updates": 0,
+      "duplicate_only_groups": 0,
       "eligible_source_sessions": 24,
-      "source_seconds": 86298,
-      "invalid_sample_seconds": 0,
-      "recovery_breaks": 1,
+      "equal_timestamp_updates": 0,
       "event_gap_breaks": 0,
       "invalid_breaks": 0,
-      "sequence_breaks": 0,
-      "valid_seconds": 86298,
+      "invalid_sample_seconds": 0,
+      "missing_sequence_records": 0,
       "potential_windows_before_segmentation": 1415,
-      "aligned_windows": 1415,
-      "windows_lost_to_segmentation": 0,
+      "recovery_breaks": 1,
+      "retained_windows": 1380,
+      "sequence_breaks": 0,
+      "source_seconds": 86298,
+      "stale_groups_before_sync": 0,
+      "stale_updates_before_sync": 0,
+      "valid_seconds": 86298,
       "windows_excluded_for_history": 25,
       "windows_excluded_utc_boundary": 10,
-      "retained_windows": 1380,
-      "missing_sequence_records": 0
+      "windows_lost_to_segmentation": 0
     }
   },
   "split": "val",
@@ -1809,5 +1845,5 @@
       }
     }
   },
-  "runtime_seconds": 457.08
+  "runtime_seconds": 18.14
 }

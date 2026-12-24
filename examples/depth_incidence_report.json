@@ -1,7 +1,7 @@
 {
   "report": "flowforge-depth-incidence-v1",
   "manifest_sha256": "1c795ecb6cdf36154b74d3638f371c5f0200c21da814c2cc44730fc5c69621f6",
-  "extraction_revision": "depth-extract-v2",
+  "extraction_revision": "depth-extract-v3",
   "metric_revision": "depth-metrics-v2",
   "scope": "train and validation recordings only; test split not read",
   "splits": {
@@ -23,7 +23,10 @@
       "invalid_sample_seconds": 0,
       "sequence_breaks_after_resync": 0,
       "recovery_breaks_per_symbol": 2,
-      "retained_windows_per_symbol": 5208
+      "retained_windows_per_symbol": 5208,
+      "stale_groups_before_sync": 0,
+      "stale_updates_before_sync": 0,
+      "duplicate_only_groups": 0
     },
     "val": {
       "sessions": 48,
@@ -43,12 +46,17 @@
       "invalid_sample_seconds": 0,
       "sequence_breaks_after_resync": 0,
       "recovery_breaks_per_symbol": 1,
-      "retained_windows_per_symbol": 1380
+      "retained_windows_per_symbol": 1380,
+      "stale_groups_before_sync": 0,
+      "stale_updates_before_sync": 0,
+      "duplicate_only_groups": 0
     }
   },
   "cache_rebuild": {
-    "provenance_schema": "flowforge-depth-cache-provenance-v2",
+    "provenance_schema": "flowforge-depth-cache-provenance-v3",
     "arrays_identical_to_previous_cache": true,
-    "window_counts_unchanged": true
+    "window_counts_unchanged": true,
+    "baseline_composites_unchanged": true,
+    "note": "Rebuilt under depth-extract-v3 stale-before-sync rules; zero stale groups before synchronization in train and validation, every array identical to the provenance-v2 cache, all 16 validation baseline composites unchanged."
   }
 }

@@ -1,13 +1,13 @@
 # FlowForge Depth benchmark v1: specification
 
-Status: pre-registered Dec 24, 2026, before any depth model is trained.
+Status: registered Dec 24, 2026, before the official corrected-model comparison.
 Headline metrics and splits are frozen for v1. Corrections registered
 the same day, before any official model result existed: causal
 conditioning replaced the original oracle regime summary, and an
 external audit then required split and cache identity enforcement,
 causal persistence, exact Wasserstein-1 (metric revision
 depth-metrics-v2), extraction edge-case fixes (extraction revision
-depth-extract-v2), complete checkpoint resume, and a
+depth-extract-v3), complete checkpoint resume, and a
 machine-enforced gate. All are recorded in
 docs/depth-causal-correction.md. Preliminary 250-step development
 measurements were observed before this revision; the gate below is
@@ -174,7 +174,7 @@ and persistence on the headline composite, its conditional and
 temporal components are each no worse than causal regime retrieval,
 and its composite improves on causal regime retrieval by at least
 5 percent relative. The 5 percent figure is a resource decision
-rule registered before model results, not a scientific constant: it
+rule registered before the official corrected-model comparison, not a scientific constant: it
 exists so substantial compute is not spent chasing negligible gains.
 Generation for the gate is paired: each validation window is
 generated conditional on its own causal regime vector, the same
@@ -221,11 +221,19 @@ Official training and export require the split manifest alongside
 the cache; manifest-free loading is explicitly exploratory only.
 
 Official synthetic scoring requires the complete versioned sidecar
-written at export, recomputes per-symbol array digests in stored
-dtype, and rejects reordered or modified arrays, missing
-checkpoint or experiment identity, fixture exports, and tiled
-conditioning. The report preserves the actual sampling seed from
-the sidecar. Scoring the sealed test split additionally requires
+(schema flowforge-depth-generated-v3) written at export, recomputes
+per-symbol array digests in stored dtype, and rejects reordered or
+modified arrays, missing checkpoint or experiment identity, fixture
+exports, tiled conditioning, exploratory training ancestry, and any
+checkpoint other than the registered selected best.pt. The sidecar
+carries training seed and sampling seed separately, the immutable
+input mode and training manifest identity from training time, and
+the architecture; the report preserves the sampling seed. The gate
+consumes complete scoring reports only, never detached scores or
+identities, aggregates internally over the registered training seed
+panel, and requires the registered sampling seed. The numerical
+comparison helper is labeled numerical only and cannot issue an
+official decision. Scoring the sealed test split additionally requires
 a frozen confirmation authorization artifact naming the manifest
 hash and protocol revisions, checked before any test recording or
 cache is loaded.
@@ -234,14 +242,22 @@ Before official training or scoring, run the strict preflight:
 
     python -m flowforge.bench preflight \
         --manifest split-manifest.json --cache-dir depth-cache \
-        --expected-manifest-sha256 <hash> \
+        --campaign-manifest campaign-manifest.json \
         --baseline-report examples/depth_benchmark_val_results.json
 
-Every check is a measurable assertion: manifest integrity and
-frozen-hash match, split and test-partition metadata disjointness,
-cache provenance with complete digests, required symbol sets,
-window reconciliation, registered protocol hash, baseline report
-identity bound to the validation population and conditioning, and
-storage headroom. It establishes that this command did not read
+Every check is a measurable assertion against a frozen campaign
+manifest approved before training: protocol hash, split manifest
+SHA-256, train and validation array fingerprints (window ids,
+conditioning, and target values), approved baseline report
+SHA-256 with complete score bodies, and the registered training
+seed panel. Editing protocol constants, emptying baseline score
+bodies, or changing target arrays while preserving window ids and
+regimes fails preflight. Split and test-partition metadata
+disjointness, cache provenance with complete digests, required
+symbol sets, window reconciliation, and storage headroom are also
+checked. A candidate campaign manifest can be generated with
+--write-campaign-manifest and --registered-seeds; it becomes the
+frozen anchor only once approved and recorded, and generation
+alone approves nothing. It establishes that this command did not read
 test recordings; historical non-access needs an access policy and
 logs and is not claimed. Missing external anchors fail closed.

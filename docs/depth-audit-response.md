@@ -1,11 +1,15 @@
 # Depth audit response: finding by finding
 
-Two external audits of draft PR #90 returned FIX FIRST before any
-official training. This record maps every finding to the fix and
-the regression test that pins it, so a re-audit can verify claims
-without re-deriving them. Test split sealed and untouched
+Three external audits of draft PR #90 returned FIX FIRST before
+any official training. This record maps every finding to the fix
+and the regression test that pins it, so a re-audit can verify
+claims without re-deriving them. Test split sealed and untouched
 throughout. Metric revision depth-metrics-v2, extraction revision
-depth-extract-v2.
+depth-extract-v3. The entrypoint inventory, invariant list, and
+attack-test mapping live in docs/depth-official-path.md; the
+adversarial suite is tests/test_depth_official_path.py. Each
+third-audit fixture was reproduced against head f29b86b2 first
+(all succeeded), then fixed until rejected.
 
 ## First audit (head b35abd4)
 
@@ -279,3 +283,127 @@ serialize as null, and degenerate-correlation records were added
 - Chunk-copy seed sensitivity at seed 0 remains documented in
   the correction record; causal retrieval k=1 is the registered
   primary comparator.
+
+## Third audit (head f29b86b2): structural official path
+
+Every fixture below was reproduced against f29b86b2 first and
+succeeded; each now flips to rejection in
+tests/test_depth_official_path.py. The structural change is one
+strict official path (docs/depth-official-path.md): optional
+validation-skipping parameters were deleted rather than checked
+beside, exploratory ancestry is recorded at creation and rejected
+by construction, and the gate consumes complete reports only.
+
+### P0.1 Stale update exposed snapshot before synchronization
+
+Reproduced: snapshot last_update_id 100 with depth 98 at 0ms, 99
+at 1000ms, 101 at 2000ms emitted samples at 0, 1000, and 2000.
+Fix: duplicate-only groups are counted and ignored before the
+grid or last accepted timestamp advances; pending_sync clears
+only on the first accepted bridging update; initial and recovery
+snapshots alike; duplicate-only groups cannot maintain
+continuity across a silence. Extraction revision depth-extract-v3,
+cache provenance v3. Incidence: zero stale groups and zero stale
+updates before synchronization across 180 train and 48 validation
+sessions; rebuilt caches array-identical to provenance-v2,
+populations unchanged (train 5,208, validation 1,380 per symbol),
+all 16 baseline composites unchanged.
+
+Tests: test_stale_groups_before_sync_emit_no_samples,
+test_stale_groups_after_recovery_snapshot_emit_no_samples,
+test_duplicate_only_groups_cannot_maintain_continuity,
+test_first_accepted_update_must_bridge_snapshot.
+
+### P0.2 Gate permitted unregistered evidence
+
+Reproduced: duplicate seed copies with no panel, identity missing
+symbols, baseline mode official, stale score-row revision, and
+duplicate aggregation followed by the gate all passed. Fix:
+symbols required explicitly in both identities; baseline mode
+must be baselines in report and identity; registered panel is a
+required argument and duplicates are rejected unconditionally;
+every score row revision is validated against its report; the
+gate takes complete candidate and baseline reports, aggregates
+internally by training seed, and enforces registered sampling
+seed and architecture against the sidecar; training seed travels
+separately from sampling seed through checkpoint, sidecar, and
+report. The numerical helper output is labeled numerical only
+with no passed field.
+
+Tests: test_aggregate_requires_registered_panel_argument,
+test_gate_rejects_duplicate_seed_reports,
+test_gate_rejects_identity_missing_symbols,
+test_gate_rejects_baseline_mode_official,
+test_gate_rejects_stale_score_row_revision,
+test_gate_rejects_detached_scores_and_identity,
+test_numerical_helper_cannot_issue_official_approval.
+
+### P0.3 Exploratory training acquired official status at export
+
+Reproduced in structure: no input mode, training seed, or
+checkpoint role existed in checkpoints, so identical caches made
+exploratory and manifest exports indistinguishable. Fix:
+immutable input_mode and verified training-manifest identity in
+lineage, checkpoint, summary, registry, and sidecar v3;
+exploratory ancestry rejected by official scoring and gate;
+export of a best-role checkpoint verifies summary status, best
+step, experiment, and file SHA-256, so a relabeled last.pt is
+refused; last.pt exports carry role last and official scoring
+and gate reject them, including when no eligible best exists.
+
+Tests: test_exploratory_training_cannot_acquire_official_status,
+test_last_checkpoint_cannot_substitute_for_registered_best,
+test_no_eligible_best_means_no_official_export,
+test_gate_rejects_exploratory_ancestry_and_last_checkpoint.
+
+### P1.1 Eligibility accepted missing assets
+
+Reproduced: empty and BTC-only evaluations were eligible. Fix:
+symbol set must equal the registered set before per-symbol
+checks, with explicit registered reason; ineligible evaluations
+never update best.pt and consume patience.
+
+Tests: test_evaluation_eligible_requires_registered_symbol_set,
+test_empty_evaluation_never_updates_best.
+
+### P1.2 Preflight self-referential protocol, weak baseline binding
+
+Reproduced: protocol hash compared to itself; empty baseline
+score bodies passed membership. Fix: frozen campaign manifest
+(schema flowforge-depth-campaign-v1) anchors protocol hash,
+split manifest SHA-256, train and validation array fingerprints
+including target values, approved baseline report SHA-256, and
+registered seed panel; baseline score bodies must be complete,
+finite, revision-matched, and population-matched; baseline train
+identity binds the fitting population. Optional hash and
+baseline anchors were deleted; generation of a candidate anchor
+approves nothing. Test authorization ordering unchanged.
+
+Tests: test_preflight_accepts_frozen_campaign,
+test_preflight_rejects_edited_protocol_constants,
+test_preflight_rejects_empty_baseline_score_bodies,
+test_preflight_rejects_changed_targets_same_ids.
+
+### P1.3 Cache UTC validation weaker than extraction
+
+Reproduced: predicate mismatch at midnight history. Fix: one
+shared utc_window_eligible predicate in extraction and cache
+validation. Test: test_cache_utc_predicate_matches_extraction
+(midnight and midnight plus 1s rejected, first eligible accepted).
+
+### Nonblocking items
+
+Stronger early-stopping resume parity replaces the weaker claim:
+interrupt immediately before patience expires, resume same policy,
+identical stopping step, selected checkpoint, optimizer state,
+loss and batch history, and stopping evaluation
+(test_early_stopping_resume_parity_same_policy). Resume
+extension copies and verifies the inherited registered best or
+refuses (test_resume_extension_carries_registered_best); primary
+budget comparisons use fresh runs per the runbook. CUDA
+restriction stands: discard interrupted GPU attempts, preserve
+the attempt registry, restart from the registered seed, exclude
+GPU-resumed results until AMP equivalence on the RTX 3070.
+Chronology wording corrected to registered before the official
+corrected-model comparison, disclosing two discarded 250-step
+pre-correction development measurements.

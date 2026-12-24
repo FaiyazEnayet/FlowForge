@@ -29,7 +29,8 @@ from flowforge.depth_models import train as train_mod
 from flowforge.depth_models.data import fixture_windows
 from flowforge.depth_models.train import DEFAULTS, export_npz, train
 from tests.test_depth_audit_fixes import (
-    _baselines, _epoch_ms, _identity, _manifest, _score,
+    _baseline_report, _baselines, _candidate_report,
+    _epoch_ms, _identity, _manifest, _score,
     _windows, _write_session)
 
 ROOT = os.path.join(os.path.dirname(__file__), "..")
@@ -46,91 +47,95 @@ def _cfg(**over):
 
 # --- P0.2 gate identity ------------------------------------------------
 
+def _good():
+    return {"BTCUSDT": _score(0.018), "ETHUSDT": _score(0.06)}
+
+
 def test_gate_rejects_missing_both_identities():
-    good = {"BTCUSDT": _score(0.018), "ETHUSDT": _score(0.06)}
+    with pytest.raises(ValueError, match="complete|identity"):
+        evaluate_gate(_good(), _baselines(), [0],
+                      candidate_method="flow", registered_sampling_seed=123)
+    report = _candidate_report(_good())
+    del report["identity"]
     with pytest.raises(ValueError, match="identity"):
-        evaluate_gate(good, _baselines(), candidate_method="flow")
+        evaluate_gate([report], _baseline_report(), [0],
+                      candidate_method="flow", registered_sampling_seed=123)
 
 
 def test_gate_rejects_empty_identities():
-    good = {"BTCUSDT": _score(0.018), "ETHUSDT": _score(0.06)}
+    report = _candidate_report(_good(), identity={})
     with pytest.raises(ValueError, match="identity"):
-        evaluate_gate(good, _baselines(), candidate_method="flow",
-                      candidate_identity={}, baseline_identity={})
+        evaluate_gate([report], _baseline_report(identity={}), [0],
+                      candidate_method="flow", registered_sampling_seed=123)
     assert validate_comparison_identity({}, {})
     assert validate_comparison_identity(None, None)
 
 
 def test_gate_rejects_single_asset_official_comparison():
-    good = {"BTCUSDT": _score(0.018)}
-    baselines = {m: {"BTCUSDT": s["BTCUSDT"]}
-                 for m, s in _baselines().items()}
+    report = _candidate_report({"BTCUSDT": _score(0.018)})
     with pytest.raises(ValueError, match="registered"):
-        evaluate_gate(good, baselines, candidate_method="flow",
-                      candidate_identity=_identity(),
-                      baseline_identity=_identity("baselines"))
+        evaluate_gate([report], _baseline_report(), [0],
+                      candidate_method="flow", registered_sampling_seed=123)
 
 
 def test_gate_rejects_conditioning_hash_mismatch():
-    good = {"BTCUSDT": _score(0.018), "ETHUSDT": _score(0.06)}
     baseline = _identity("baselines")
     baseline["conditioning_hash"] = {"BTCUSDT": "other",
                                      "ETHUSDT": "c2"}
     with pytest.raises(ValueError, match="conditioning_hash"):
-        evaluate_gate(good, _baselines(), candidate_method="flow",
-                      candidate_identity=_identity(),
-                      baseline_identity=baseline)
+        evaluate_gate([_candidate_report(_good())],
+                      _baseline_report(identity=baseline), [0],
+                      candidate_method="flow", registered_sampling_seed=123)
 
 
 def test_gate_rejects_wrong_protocol_revision():
-    good = {"BTCUSDT": _score(0.018), "ETHUSDT": _score(0.06)}
     candidate = _identity()
     candidate["metric_revision"] = "depth-metrics-v1"
     with pytest.raises(ValueError, match="metric_revision"):
-        evaluate_gate(good, _baselines(), candidate_method="flow",
-                      candidate_identity=candidate,
-                      baseline_identity=_identity("baselines"))
+        evaluate_gate(
+            [_candidate_report(_good(), identity=candidate)],
+            _baseline_report(), [0], candidate_method="flow", registered_sampling_seed=123)
 
 
 def test_gate_rejects_exploratory_candidate():
-    good = {"BTCUSDT": _score(0.018), "ETHUSDT": _score(0.06)}
+    report = _candidate_report(_good(),
+                               identity=_identity("exploratory"))
+    report["scoring_mode"] = "exploratory"
     with pytest.raises(ValueError, match="exploratory|official"):
-        evaluate_gate(good, _baselines(), candidate_method="flow",
-                      candidate_identity=_identity("exploratory"),
-                      baseline_identity=_identity("baselines"))
+        evaluate_gate([report], _baseline_report(), [0],
+                      candidate_method="flow", registered_sampling_seed=123)
 
 
 def test_gate_missing_estimable_flag_is_not_true():
-    good = {"BTCUSDT": _score(0.018), "ETHUSDT": _score(0.06)}
+    good = _good()
     del good["BTCUSDT"]["estimable"]
     decision = evaluate_gate(
-        good, _baselines(), candidate_method="flow",
-        candidate_identity=_identity(),
-        baseline_identity=_identity("baselines"))
+        [_candidate_report(good)], _baseline_report(), [0],
+        candidate_method="flow", registered_sampling_seed=123)
     assert not decision["passed"]
     # Retrieval itself inestimable also blocks the gate.
     baselines = _baselines()
     baselines["causal_regime_retrieval"]["BTCUSDT"]["estimable"] = False
     good["BTCUSDT"]["estimable"] = True
     decision = evaluate_gate(
-        good, baselines, candidate_method="flow",
-        candidate_identity=_identity(),
-        baseline_identity=_identity("baselines"))
+        [_candidate_report(good)],
+        _baseline_report(baselines=baselines), [0],
+        candidate_method="flow", registered_sampling_seed=123)
     assert not decision["passed"]
     # Persistence auxiliary exception: inestimable but numeric is
     # allowed, missing flag is not.
     baselines = _baselines()
     baselines["persistence"]["BTCUSDT"]["estimable"] = False
     decision = evaluate_gate(
-        good, baselines, candidate_method="flow",
-        candidate_identity=_identity(),
-        baseline_identity=_identity("baselines"))
+        [_candidate_report(good)],
+        _baseline_report(baselines=baselines), [0],
+        candidate_method="flow", registered_sampling_seed=123)
     assert decision["passed"]
     del baselines["persistence"]["BTCUSDT"]["estimable"]
     decision = evaluate_gate(
-        good, baselines, candidate_method="flow",
-        candidate_identity=_identity(),
-        baseline_identity=_identity("baselines"))
+        [_candidate_report(good)],
+        _baseline_report(baselines=baselines), [0],
+        candidate_method="flow", registered_sampling_seed=123)
     assert not decision["passed"]
 
 
@@ -145,7 +150,7 @@ def test_gate_rejects_duplicate_seed_results():
                                registered_seeds=[0, 1])
     with pytest.raises(ValueError, match="does not match"):
         aggregate_seed_results([entry(0)], registered_seeds=[0, 1])
-    with pytest.raises(ValueError, match="carry their seed"):
+    with pytest.raises(ValueError, match="training seed"):
         aggregate_seed_results(
             [{"BTCUSDT": _score(0.02), "ETHUSDT": _score(0.07)}],
             registered_seeds=[0])
@@ -206,7 +211,7 @@ def test_committed_benchmark_report_is_strict_json():
     with open(incidence_path) as fh:
         incidence = loads_strict(fh.read())
     assert incidence["manifest_sha256"]
-    assert incidence["extraction_revision"] == "depth-extract-v2"
+    assert incidence["extraction_revision"] == "depth-extract-v3"
 
 
 def test_degenerate_generated_series_recorded_and_inestimable():
@@ -712,10 +717,17 @@ def official_export(tmp_path_factory):
     train_split, val_split = load_train_val(
         cache_dir=str(cache_dir), manifest_path=str(manifest_path))
     out = str(root / "run")
-    train(_cfg(max_steps=2), train_split, val_split, out,
-          model_overrides=TINY)
+    # Tiny constant-book fixture evaluations are inestimable, so
+    # no best.pt would exist. Stub evaluation to an eligible
+    # score so the fixture run genuinely selects a best
+    # checkpoint through the registered path.
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(train_mod, "evaluate",
+                   lambda *a, **k: (0.05, _fake_scores(0.05)))
+        train(_cfg(max_steps=2), train_split, val_split, out,
+              model_overrides=TINY)
     gen_path = str(root / "gen.npz")
-    export_npz(os.path.join(out, "last.pt"), gen_path, seed=123,
+    export_npz(os.path.join(out, "best.pt"), gen_path, seed=123,
                cache_dir=str(cache_dir),
                manifest_path=str(manifest_path))
     return {"root": root, "manifest": manifest,
@@ -826,7 +838,8 @@ def test_export_rejects_wrong_training_fingerprint(
 
 def test_preflight_measurable_checks(official_export, monkeypatch):
     from flowforge.bench import preflight as preflight_mod
-    from flowforge.bench.preflight import run_preflight
+    from flowforge.bench.preflight import (
+        build_campaign_manifest, run_preflight)
     monkeypatch.setattr(
         preflight_mod.shutil, "disk_usage",
         lambda path: type("U", (), {"free": 10_000_000_000})())
@@ -836,23 +849,33 @@ def test_preflight_measurable_checks(official_export, monkeypatch):
         str(ctx["root"]), ctx["manifest_path"], split="val",
         cache_dir=ctx["cache_dir"])
     with open(baseline_path, "w") as fh:
-        fh.write(dumps_strict(report, indent=2))
+        fh.write(dumps_strict(report, indent=2) + "\n")
+    campaign = build_campaign_manifest(
+        ctx["manifest_path"], ctx["cache_dir"], baseline_path, [0, 1])
+    campaign_path = str(ctx["root"] / "campaign.json")
+    with open(campaign_path, "w") as fh:
+        fh.write(dumps_strict(campaign, indent=2) + "\n")
     result = run_preflight(
-        ctx["manifest_path"], ctx["cache_dir"],
-        expected_manifest_sha256=manifest_sha256(ctx["manifest"]),
-        baseline_report_path=baseline_path)
+        ctx["manifest_path"], ctx["cache_dir"], campaign_path,
+        baseline_path)
     failed = [c for c in result["checks"] if not c["passed"]]
     assert result["passed"], failed
     names = {c["check"] for c in result["checks"]}
     assert "test_seal" not in names
     assert "protocol_revisions" not in names
     assert "test_recordings_not_read_by_this_command" in names
-    # Without external anchors, preflight fails closed.
-    result = run_preflight(ctx["manifest_path"], ctx["cache_dir"])
+    assert result["registered_seeds"] == [0, 1]
+    # A campaign manifest that does not match the frozen anchors
+    # fails closed; preflight never compares a value to itself.
+    campaign["protocol_hash"] = "0" * 64
+    with open(campaign_path, "w") as fh:
+        fh.write(dumps_strict(campaign, indent=2) + "\n")
+    result = run_preflight(
+        ctx["manifest_path"], ctx["cache_dir"], campaign_path,
+        baseline_path)
     assert not result["passed"]
     failed = {c["check"] for c in result["checks"] if not c["passed"]}
-    assert "frozen_manifest_hash_matches" in failed
-    assert "baseline_report_identity_matches" in failed
+    assert "frozen_protocol_hash_matches" in failed
 
 
 def test_test_split_requires_confirmation_authorization(
@@ -865,7 +888,7 @@ def test_test_split_requires_confirmation_authorization(
     auth = {"authorization": "flowforge-depth-confirmation-v1",
             "split": "test", "manifest_sha256": "0" * 64,
             "metric_revision": "depth-metrics-v2",
-            "extraction_revision": "depth-extract-v2"}
+            "extraction_revision": "depth-extract-v3"}
     auth_path = tmp_path / "auth.json"
     auth_path.write_text(json.dumps(auth))
     with pytest.raises(ValueError, match="authorization rejected"):

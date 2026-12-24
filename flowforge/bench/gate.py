@@ -14,9 +14,11 @@ bound to the frozen validation split, the registered metric and
 extraction revisions, the identical ordered window population, and
 the identical conditioning vectors for both registered symbols.
 Missing identity never compares equal to missing identity. The
-purely numerical comparison lives in evaluate_gate_numerical for
-unit tests and exploratory arithmetic; it cannot issue an official
-scale decision.
+official gate consumes complete scoring reports and aggregates
+the registered seed panel internally; detached score dicts are
+not an official input. The purely numerical comparison lives in
+evaluate_gate_numerical for unit tests; its output is labeled
+numerical-only and cannot issue an official scale decision.
 """
 
 from __future__ import annotations
@@ -29,14 +31,16 @@ RELATIVE_IMPROVEMENT = 0.05
 REQUIRED_SYMBOLS = ("BTCUSDT", "ETHUSDT")
 EXPECTED_SPLIT = "val"
 EXPECTED_METRIC_REVISION = "depth-metrics-v2"
-EXPECTED_EXTRACTION_REVISION = "depth-extract-v2"
+EXPECTED_EXTRACTION_REVISION = "depth-extract-v3"
 _IDENTITY_SCALARS = {
     "manifest_sha256": None,  # any non-empty string, must match
     "split": EXPECTED_SPLIT,
     "metric_revision": EXPECTED_METRIC_REVISION,
     "extraction_revision": EXPECTED_EXTRACTION_REVISION,
 }
-_IDENTITY_HASH_MAPS = ("ordered_window_ids_hash", "conditioning_hash")
+_IDENTITY_HASH_MAPS = ("ordered_window_ids_hash", "conditioning_hash",
+                       "target_array_hash")
+EXPECTED_SIDECAR_SCHEMA = "flowforge-depth-generated-v3"
 
 
 def _is_diagnostic(method):
@@ -61,7 +65,12 @@ def _identity_problems(identity, label):
                 f"{label} identity {key} is {value!r}, registered "
                 f"value is {expected!r}")
     symbols = identity.get("symbols")
-    if symbols is not None and tuple(symbols) != REQUIRED_SYMBOLS:
+    if symbols is None:
+        problems.append(
+            f"{label} identity symbols is missing; the registered "
+            f"symbol set {list(REQUIRED_SYMBOLS)} must be stated "
+            "explicitly, never inferred from score rows")
+    elif tuple(symbols) != REQUIRED_SYMBOLS:
         problems.append(
             f"{label} identity symbols {symbols!r} are not the "
             f"registered {list(REQUIRED_SYMBOLS)}")
@@ -112,63 +121,65 @@ def validate_comparison_identity(candidate_identity, baseline_identity):
     return problems
 
 
-def aggregate_seed_results(seed_results, registered_seeds=None):
-    """Aggregate per-seed score dicts into mean/std per symbol.
+def aggregate_seed_results(seed_results, registered_seeds):
+    """Aggregate per-seed score dicts against a registered panel.
 
-    seed_results entries are either {symbol: score dict} or
-    {"seed": int, "scores": {symbol: score dict}}. When
-    registered_seeds is given, every entry must carry its seed and
-    the panel must match the registered set exactly: duplicate,
-    missing, or unregistered seeds are rejected rather than
-    silently aggregated. A single inestimable seed (including a
-    missing estimable flag) makes the aggregate inestimable rather
-    than being dropped.
+    The registered panel is a required argument: there is no
+    unregistered aggregation path. Every entry must carry its
+    training seed and cover exactly the registered symbols;
+    duplicate, missing, or unregistered seeds are rejected
+    unconditionally, as are score rows whose metric revision is
+    not the registered revision. A single inestimable seed
+    (including a missing estimable flag) makes the aggregate
+    inestimable rather than being dropped.
     """
     if not seed_results:
         raise ValueError("no seed results to aggregate")
+    registered = list(registered_seeds)
+    if not registered or any(not isinstance(s, int)
+                             or isinstance(s, bool)
+                             for s in registered):
+        raise ValueError(
+            f"registered seed panel {registered!r} must be a "
+            "non-empty list of integer training seeds")
+    if len(set(registered)) != len(registered):
+        raise ValueError(
+            f"registered seed panel has duplicates: {registered}")
     entries = []
     for entry in seed_results:
-        if isinstance(entry, dict) and "scores" in entry:
-            entries.append((entry.get("seed"), entry["scores"]))
-        else:
-            entries.append((None, entry))
-    if registered_seeds is not None:
-        registered = list(registered_seeds)
-        if len(set(registered)) != len(registered):
+        if not isinstance(entry, dict) or "scores" not in entry \
+                or "seed" not in entry:
             raise ValueError(
-                f"registered seed panel has duplicates: {registered}")
-        seeds = [seed for seed, _ in entries]
-        if any(seed is None for seed in seeds):
-            raise ValueError(
-                "seed results must carry their seed when a "
-                "registered seed panel is enforced")
-        if len(set(seeds)) != len(seeds):
-            raise ValueError(f"duplicate seed results: {seeds}")
-        if set(seeds) != set(registered):
-            raise ValueError(
-                f"seed panel {sorted(seeds)} does not match the "
-                f"registered panel {sorted(registered)}; missing "
-                f"{sorted(set(registered) - set(seeds))}, "
-                f"unregistered {sorted(set(seeds) - set(registered))}")
+                "seed results must carry their training seed and "
+                "scores; detached score dicts cannot be aggregated")
+        entries.append((entry["seed"], entry["scores"]))
+    seeds = [seed for seed, _ in entries]
+    if len(set(seeds)) != len(seeds):
+        raise ValueError(f"duplicate seed results: {seeds}")
+    if set(seeds) != set(registered):
+        raise ValueError(
+            f"seed panel {sorted(seeds)} does not match the "
+            f"registered panel {sorted(registered)}; missing "
+            f"{sorted(set(registered) - set(seeds))}, "
+            f"unregistered {sorted(set(seeds) - set(registered))}")
     seed_scores = [scores for _, scores in entries]
-    symbols = sorted(seed_scores[0])
     for scores in seed_scores:
-        if sorted(scores) != symbols:
+        if sorted(scores) != sorted(REQUIRED_SYMBOLS):
             raise ValueError(
-                "seed results cover different symbol sets: "
-                f"{symbols} vs {sorted(scores)}")
+                f"seed results cover {sorted(scores)}, registered "
+                f"symbols are {list(REQUIRED_SYMBOLS)}")
     revisions = {s[symbol].get("metric_revision")
-                 for s in seed_scores for symbol in symbols}
+                 for s in seed_scores for symbol in REQUIRED_SYMBOLS}
     if revisions != {EXPECTED_METRIC_REVISION}:
         raise ValueError(
             "seed results must all carry metric revision "
             f"{EXPECTED_METRIC_REVISION!r}; got "
             f"{sorted(map(str, revisions))}")
     out = {}
-    for symbol in symbols:
+    for symbol in REQUIRED_SYMBOLS:
         rows = [s[symbol] for s in seed_scores]
         agg = {"n_seeds": len(rows),
-               "seeds": [seed for seed, _ in entries],
+               "seeds": list(seeds),
                "metric_revision": EXPECTED_METRIC_REVISION,
                "estimable": all(r.get("estimable") is True
                                 for r in rows)}
@@ -311,61 +322,247 @@ def evaluate_gate_numerical(candidate_scores, baseline_scores,
           {m: pooled(baseline_scores[m]) for m in REQUIRED_BASELINES})
     passed = all(c["passed"] for c in criteria)
     return {
-        "gate": "flowforge-depth-bakeoff-v1",
+        "gate": "flowforge-depth-bakeoff-numerical-only",
+        "official": False,
         "candidate_method": candidate_method,
         "primary_retrieval": PRIMARY_RETRIEVAL,
         "relative_improvement_rule": RELATIVE_IMPROVEMENT,
         "symbols": symbols,
-        "passed": passed,
-        "decision": "scale" if passed else "do_not_scale",
+        "numerical_passed": passed,
+        "decision": "numerical_only_not_official_approval",
         "criteria": criteria,
     }
 
 
-def evaluate_gate(candidate_scores, baseline_scores,
-                  candidate_method="candidate",
-                  candidate_identity=None, baseline_identity=None):
-    """Official gate: mandatory identity plus numerical criteria.
+def _report_problems(report, label, expected_mode):
+    """Structural problems in one complete scoring report.
 
-    Candidate and baseline identities are required, complete, and
-    matched (see validate_comparison_identity); the candidate must
-    come from official paired scoring and cover exactly the two
-    registered symbols. Unidentified or exploratory inputs are
-    rejected with ValueError, never approved.
+    The official gate consumes whole reports, never detached
+    score and identity dicts, so scores cannot be associated
+    with an identity they were not produced under.
     """
-    identity_problems = validate_comparison_identity(
-        candidate_identity, baseline_identity)
-    if isinstance(candidate_identity, dict):
-        mode = candidate_identity.get("scoring_mode")
-        if mode != "official":
-            identity_problems.append(
-                f"candidate scoring_mode is {mode!r}; the official "
-                "gate requires scores from official paired scoring, "
-                "not exploratory scoring")
-    if isinstance(baseline_identity, dict):
-        mode = baseline_identity.get("scoring_mode")
-        if mode not in ("official", "baselines"):
-            identity_problems.append(
-                f"baseline scoring_mode is {mode!r}; expected "
-                "'baselines' or 'official'")
-    if sorted(candidate_scores) != sorted(REQUIRED_SYMBOLS):
-        identity_problems.append(
-            f"candidate symbols {sorted(candidate_scores)} are not "
-            f"exactly the registered {list(REQUIRED_SYMBOLS)}")
-    if identity_problems:
+    if not isinstance(report, dict):
+        return [f"{label} report is not an object"]
+    problems = []
+    if report.get("scoring_mode") != expected_mode:
+        problems.append(
+            f"{label} scoring_mode is {report.get('scoring_mode')!r}; "
+            f"the official gate requires {expected_mode!r} reports")
+    if report.get("split") != EXPECTED_SPLIT:
+        problems.append(
+            f"{label} split is {report.get('split')!r}, registered "
+            f"validation split is {EXPECTED_SPLIT!r}")
+    for key, expected in (
+            ("metric_revision", EXPECTED_METRIC_REVISION),
+            ("extraction_revision", EXPECTED_EXTRACTION_REVISION)):
+        if report.get(key) != expected:
+            problems.append(
+                f"{label} report {key} is {report.get(key)!r}, "
+                f"registered value is {expected!r}")
+    identity = report.get("identity")
+    if not isinstance(identity, dict):
+        problems.append(f"{label} report identity is missing")
+        identity = {}
+    if identity.get("scoring_mode") != expected_mode:
+        problems.append(
+            f"{label} identity scoring_mode is "
+            f"{identity.get('scoring_mode')!r}, expected "
+            f"{expected_mode!r}")
+    results = report.get("results")
+    if not isinstance(results, dict) \
+            or sorted(results) != sorted(REQUIRED_SYMBOLS):
+        problems.append(
+            f"{label} results cover "
+            f"{sorted(results) if isinstance(results, dict) else results!r}, "
+            f"registered symbols are {list(REQUIRED_SYMBOLS)}")
+        results = {}
+    methods = ("synthetic",) if expected_mode == "official" \
+        else REQUIRED_BASELINES
+    for symbol in REQUIRED_SYMBOLS:
+        rows = results.get(symbol)
+        if not isinstance(rows, dict):
+            problems.append(f"{label} results[{symbol}] is missing")
+            continue
+        for method in methods:
+            row = rows.get(method)
+            if not isinstance(row, dict):
+                problems.append(
+                    f"{label} results[{symbol}][{method}] is missing")
+                continue
+            if row.get("metric_revision") != EXPECTED_METRIC_REVISION:
+                problems.append(
+                    f"{label} results[{symbol}][{method}] "
+                    f"metric_revision is "
+                    f"{row.get('metric_revision')!r}, registered "
+                    f"value is {EXPECTED_METRIC_REVISION!r}; score "
+                    "rows cannot carry a stale revision under a "
+                    "current identity")
+    return problems
+
+
+def _candidate_sidecar_problems(report):
+    """Ancestry problems in one candidate report's sidecar."""
+    sidecar = report.get("synthetic_sidecar")
+    if not isinstance(sidecar, dict):
+        return ["candidate report synthetic_sidecar is missing; "
+                "official evidence must carry its export sidecar"]
+    problems = []
+    if sidecar.get("schema") != EXPECTED_SIDECAR_SCHEMA:
+        problems.append(
+            f"sidecar schema {sidecar.get('schema')!r} is not "
+            f"{EXPECTED_SIDECAR_SCHEMA!r}")
+    if sidecar.get("input_mode") != "official":
+        problems.append(
+            f"sidecar input_mode is {sidecar.get('input_mode')!r}; "
+            "exploratory or fixture ancestry cannot enter the "
+            "official gate")
+    if sidecar.get("export_input_mode") != "official":
+        problems.append(
+            f"sidecar export_input_mode is "
+            f"{sidecar.get('export_input_mode')!r}; official "
+            "exports are produced against manifest-backed data")
+    if sidecar.get("checkpoint_role") != "best":
+        problems.append(
+            f"sidecar checkpoint_role is "
+            f"{sidecar.get('checkpoint_role')!r}; only the "
+            "registered selected best checkpoint may enter an "
+            "official comparison, never last.pt or an arbitrary "
+            "final checkpoint")
+    if sidecar.get("fixture") is not False:
+        problems.append("fixture exports cannot enter the gate")
+    if sidecar.get("tiled_conditioning") is not False:
+        problems.append("tiled conditioning cannot enter the gate")
+    identity = report.get("identity") or {}
+    if sidecar.get("training_manifest_sha256") \
+            != identity.get("manifest_sha256"):
+        problems.append(
+            "sidecar training_manifest_sha256 does not match the "
+            "scored manifest; the checkpoint was not trained "
+            "under the registered manifest")
+    if sidecar.get("manifest_sha256") \
+            != identity.get("manifest_sha256"):
+        problems.append("sidecar manifest_sha256 mismatch")
+    for field in ("ordered_window_ids_hash", "conditioning_hash"):
+        if sidecar.get(field) != identity.get(field):
+            problems.append(
+                f"sidecar {field} does not match the report "
+                "identity; scores and identity are detached")
+    if sidecar.get("symbols") != list(REQUIRED_SYMBOLS):
+        problems.append(
+            f"sidecar symbols {sidecar.get('symbols')!r} are not "
+            f"the registered {list(REQUIRED_SYMBOLS)}")
+    if not isinstance(sidecar.get("training_seed"), int) \
+            or isinstance(sidecar.get("training_seed"), bool):
+        problems.append(
+            "sidecar training_seed is missing; training seed is "
+            "carried separately from sampling seed")
+    if sidecar.get("arch") not in ("flow", "transformer"):
+        problems.append(
+            f"sidecar arch {sidecar.get('arch')!r} is not a "
+            "registered architecture")
+    if sidecar.get("sampling_seed") != report.get("seed"):
+        problems.append(
+            "sidecar sampling_seed does not match the report "
+            "seed")
+    for field in ("experiment_id", "lineage_id",
+                  "checkpoint_sha256"):
+        if not isinstance(sidecar.get(field), str) \
+                or not sidecar[field]:
+            problems.append(f"sidecar {field} is missing or empty")
+    return problems
+
+
+def evaluate_gate(candidate_reports, baseline_report, registered_seeds,
+                  registered_sampling_seed, candidate_method):
+    """Official gate over complete verified scoring reports.
+
+    candidate_reports is one official paired-scoring report per
+    registered training seed, exactly as run_benchmark produces
+    with official=True; baseline_report is the baselines report.
+    Aggregation over the registered seed panel happens inside
+    the gate. Detached score dicts, unregistered or duplicate
+    seeds, exploratory ancestry, non-best checkpoints, stale
+    score-row revisions, and mismatched identities are rejected
+    with ValueError, never approved.
+    """
+    if _is_diagnostic(candidate_method):
         raise ValueError(
-            "official gate rejected: " + "; ".join(identity_problems))
+            f"diagnostic method {candidate_method!r} cannot enter "
+            "the gate")
+    if not isinstance(candidate_reports, (list, tuple)) \
+            or not candidate_reports:
+        raise ValueError(
+            "official gate requires a non-empty list of complete "
+            "candidate scoring reports, one per registered "
+            "training seed")
+    problems = _report_problems(baseline_report, "baseline",
+                                "baselines")
+    problems += _identity_problems(
+        (baseline_report or {}).get("identity"), "baseline")
+    seed_entries = []
+    identities = []
+    for report in candidate_reports:
+        problems += _report_problems(report, "candidate", "official")
+        problems += _candidate_sidecar_problems(report)
+        sidecar = (report or {}).get("synthetic_sidecar") or {}
+        if sidecar.get("sampling_seed") != registered_sampling_seed:
+            problems.append(
+                f"candidate sampling_seed "
+                f"{sidecar.get('sampling_seed')!r} is not the "
+                f"registered sampling seed "
+                f"{registered_sampling_seed!r}; sampling seeds "
+                "cannot be selected after results arrive")
+        if sidecar.get("arch") != candidate_method:
+            problems.append(
+                f"candidate arch {sidecar.get('arch')!r} does not "
+                f"match candidate_method {candidate_method!r}")
+        identity = (report or {}).get("identity")
+        identities.append(identity)
+        problems += _identity_problems(identity, "candidate")
+        if isinstance(report, dict) \
+                and isinstance(report.get("synthetic_sidecar"), dict):
+            sidecar = report["synthetic_sidecar"]
+            results = report.get("results") or {}
+            seed_entries.append({
+                "seed": sidecar.get("training_seed"),
+                "scores": {symbol: (results.get(symbol) or {}).get(
+                    "synthetic") for symbol in REQUIRED_SYMBOLS},
+            })
+    baseline_identity = (baseline_report or {}).get("identity")
+    for identity in identities:
+        problems += validate_comparison_identity(
+            identity, baseline_identity)
+    if problems:
+        raise ValueError(
+            "official gate rejected: " + "; ".join(problems))
+    candidate_scores = aggregate_seed_results(
+        seed_entries, registered_seeds)
+    baseline_scores = {
+        method: {symbol: baseline_report["results"][symbol][method]
+                 for symbol in REQUIRED_SYMBOLS}
+        for method in REQUIRED_BASELINES}
     decision = evaluate_gate_numerical(
         candidate_scores, baseline_scores,
         candidate_method=candidate_method)
-    decision["identity"] = {
-        "candidate": candidate_identity,
-        "baseline": baseline_identity,
-    }
+    passed = decision["numerical_passed"] and all(
+        c["passed"] for c in decision["criteria"])
+    decision.update({
+        "gate": "flowforge-depth-bakeoff-v2",
+        "official": True,
+        "passed": passed,
+        "decision": "scale" if passed else "do_not_scale",
+        "registered_seeds": list(registered_seeds),
+        "registered_sampling_seed": registered_sampling_seed,
+        "training_seeds": [e["seed"] for e in seed_entries],
+        "candidate_experiment_ids": [
+            r["synthetic_sidecar"]["experiment_id"]
+            for r in candidate_reports],
+        "identity": {
+            "candidate": identities[0],
+            "baseline": baseline_identity,
+        },
+    })
     decision["criteria"] = [_criterion(
         "comparison_identity", [], "identical complete identity",
         "no mismatches", True)] + decision["criteria"]
-    decision["passed"] = all(c["passed"] for c in decision["criteria"])
-    decision["decision"] = "scale" if decision["passed"] \
-        else "do_not_scale"
     return decision

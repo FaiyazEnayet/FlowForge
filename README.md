@@ -101,7 +101,7 @@ The diffusion result improves on the VAE in mean Wasserstein distance, and the h
 
 ## Code and data
 
-`flowforge/data.py` owns window construction and split discipline. `flowforge/models.py` defines the VAE and DDPM. `flowforge/evaluate.py` owns the evaluation. `demo/` contains the compact recorded result bundle. `flowforge/bench/` is the pre-registered Depth benchmark for BTC and ETH order-book generators, specified in `docs/depth-benchmark.md` with validation baseline scores in `examples/depth_benchmark_val_leaderboard.md`.
+`flowforge/data.py` owns window construction and split discipline. `flowforge/models.py` defines the VAE and DDPM. `flowforge/evaluate.py` owns the evaluation. `demo/` contains the compact recorded result bundle. `flowforge/bench/` is the registered Depth benchmark for BTC and ETH order-book generators, specified in `docs/depth-benchmark.md` with validation baseline scores in `examples/depth_benchmark_val_leaderboard.md`.
 
 
 ## Limitations

@@ -534,12 +534,13 @@ def _score(composite, conditional=0.02, temporal=0.02):
 def _identity(mode="official"):
     return {"manifest_sha256": "a" * 64, "split": "val",
             "metric_revision": "depth-metrics-v2",
-            "extraction_revision": "depth-extract-v2",
+            "extraction_revision": "depth-extract-v3",
             "symbols": ["BTCUSDT", "ETHUSDT"],
             "scoring_mode": mode,
             "ordered_window_ids_hash": {"BTCUSDT": "x",
                                         "ETHUSDT": "y"},
-            "conditioning_hash": {"BTCUSDT": "c1", "ETHUSDT": "c2"}}
+            "conditioning_hash": {"BTCUSDT": "c1", "ETHUSDT": "c2"},
+            "target_array_hash": {"BTCUSDT": "t1", "ETHUSDT": "t2"}}
 
 
 def _baselines():
@@ -551,19 +552,54 @@ def _baselines():
     }
 
 
+def _candidate_report(scores, seed=0, identity=None, **sidecar_over):
+    identity = identity if identity is not None else _identity()
+    sidecar = {
+        "schema": "flowforge-depth-generated-v3",
+        "input_mode": "official", "export_input_mode": "official",
+        "training_manifest_sha256": identity.get("manifest_sha256"),
+        "manifest_sha256": identity.get("manifest_sha256"),
+        "training_seed": seed, "sampling_seed": 123,
+        "checkpoint_role": "best", "fixture": False,
+        "tiled_conditioning": False,
+        "symbols": ["BTCUSDT", "ETHUSDT"],
+        "ordered_window_ids_hash": identity.get("ordered_window_ids_hash"),
+        "conditioning_hash": identity.get("conditioning_hash"),
+        "experiment_id": "exp", "lineage_id": "lin",
+        "checkpoint_sha256": "b" * 64, "arch": "flow"}
+    sidecar.update(sidecar_over)
+    return {"scoring_mode": "official", "split": "val", "seed": 123,
+            "metric_revision": "depth-metrics-v2",
+            "extraction_revision": "depth-extract-v3",
+            "identity": identity, "synthetic_sidecar": sidecar,
+            "results": {symbol: {"synthetic": score}
+                        for symbol, score in scores.items()}}
+
+
+def _baseline_report(baselines=None, identity=None):
+    baselines = baselines if baselines is not None else _baselines()
+    identity = identity if identity is not None else _identity("baselines")
+    return {"scoring_mode": "baselines", "split": "val", "seed": 0,
+            "metric_revision": "depth-metrics-v2",
+            "extraction_revision": "depth-extract-v3",
+            "identity": identity,
+            "results": {symbol: {method: baselines[method][symbol]
+                                 for method in baselines}
+                        for symbol in ("BTCUSDT", "ETHUSDT")}}
+
+
 def test_gate_pass_and_fail_paths():
     good = {"BTCUSDT": _score(0.018), "ETHUSDT": _score(0.06)}
     decision = evaluate_gate(
-        good, _baselines(), candidate_method="flow",
-        candidate_identity=_identity(),
-        baseline_identity=_identity("baselines"))
+        [_candidate_report(good)], _baseline_report(), [0],
+        candidate_method="flow", registered_sampling_seed=123)
     assert decision["passed"] and decision["decision"] == "scale"
+    assert decision["official"] is True
     # 0.0195 beats retrieval but not by 5 percent on BTC.
     weak = {"BTCUSDT": _score(0.0195), "ETHUSDT": _score(0.06)}
     decision = evaluate_gate(
-        weak, _baselines(), candidate_method="flow",
-        candidate_identity=_identity(),
-        baseline_identity=_identity("baselines"))
+        [_candidate_report(weak)], _baseline_report(), [0],
+        candidate_method="flow", registered_sampling_seed=123)
     assert not decision["passed"]
     failed = [c["criterion"] for c in decision["criteria"]
               if not c["passed"]]
@@ -573,17 +609,14 @@ def test_gate_pass_and_fail_paths():
 def test_gate_rejects_oracle_and_diagnostics():
     good = {"BTCUSDT": _score(0.018), "ETHUSDT": _score(0.06)}
     with pytest.raises(ValueError, match="diagnostic"):
-        evaluate_gate(good, _baselines(),
+        evaluate_gate([_candidate_report(good)], _baseline_report(),
+                      [0],
                       candidate_method="oracle_regime_chunk_copy",
-                      candidate_identity=_identity(),
-                      baseline_identity=_identity("baselines"))
-    baselines = _baselines()
-    baselines["gaussian_var_projected_diagnostic"] = \
-        baselines["chunk_copy"]
-    with pytest.raises(ValueError, match="diagnostic"):
-        evaluate_gate(good, baselines, candidate_method="flow",
-                      candidate_identity=_identity(),
-                      baseline_identity=_identity("baselines"))
+                      registered_sampling_seed=123)
+    # Detached score dicts are not an official input at all.
+    with pytest.raises(ValueError, match="complete"):
+        evaluate_gate(good, _baselines(), [0],
+                      candidate_method="flow", registered_sampling_seed=123)
 
 
 def test_gate_identity_and_seed_aggregation():
@@ -593,15 +626,19 @@ def test_gate_identity_and_seed_aggregation():
     assert validate_comparison_identity(None, None)
     other = dict(identity, split="test")
     assert validate_comparison_identity(identity, other)
-    agg = aggregate_seed_results([
-        {"BTCUSDT": _score(0.02)}, {"BTCUSDT": _score(0.04)}])
+    entry = lambda seed, comp: {"seed": seed, "scores": {
+        "BTCUSDT": _score(comp), "ETHUSDT": _score(0.07)}}
+    agg = aggregate_seed_results([entry(0, 0.02), entry(1, 0.04)],
+                                 [0, 1])
     assert agg["BTCUSDT"]["composite"] == pytest.approx(0.03)
     assert agg["BTCUSDT"]["n_seeds"] == 2
     bad = _score(0.02)
     bad["estimable"] = False
     bad["composite"] = float("nan")
-    agg = aggregate_seed_results([{"BTCUSDT": _score(0.02)},
-                                  {"BTCUSDT": bad}])
+    agg = aggregate_seed_results(
+        [entry(0, 0.02),
+         {"seed": 1, "scores": {"BTCUSDT": bad,
+                                "ETHUSDT": _score(0.07)}}], [0, 1])
     assert agg["BTCUSDT"]["estimable"] is False
 
 

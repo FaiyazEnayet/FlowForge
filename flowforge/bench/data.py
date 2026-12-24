@@ -47,8 +47,8 @@ REGIME_NAMES = ("mean_spread_bps", "mean_abs_log_mid_return_bps",
 MAX_EVENT_GAP_MS = 5000
 # Bump on any change to extraction semantics. Caches written under a
 # different revision are rejected, never silently reinterpreted.
-EXTRACTION_REVISION = "depth-extract-v2"
-PROVENANCE_SCHEMA = "flowforge-depth-cache-provenance-v2"
+EXTRACTION_REVISION = "depth-extract-v3"
+PROVENANCE_SCHEMA = "flowforge-depth-cache-provenance-v3"
 # Frozen official split dates (UTC session-start dates). A retained
 # window's history and target must also lie inside these dates, so a
 # session starting at 23:09 cannot leak next-day seconds into a
@@ -208,6 +208,21 @@ def split_sessions(manifest, split, symbols=None, max_per_symbol=None):
                 counts[row["symbol"]] = n + 1
         rows = kept
     return rows
+
+
+def utc_window_eligible(history_start_ms, target_end_ms, bounds):
+    """Single UTC eligibility predicate for extraction and loading.
+
+    The first history sample at t summarizes (t-1s, t] and its
+    return references the midpoint at t-1s, so t must exceed
+    lo_ms + 1000 for no raw contribution from the preceding UTC
+    partition to enter the history. The last target sample must
+    lie strictly before hi_ms. Extraction and cache validation
+    share this predicate so a validly digested cache cannot
+    contain a window extraction would have rejected.
+    """
+    lo_ms, hi_ms = bounds
+    return history_start_ms > lo_ms + 1000 and target_end_ms < hi_ms
 
 
 def _split_date_bounds_ms(split):
@@ -380,12 +395,21 @@ def session_features_with_meta(session_dir):
     last_depth_ms = None
     last_u_last = None
     synced = False
+    # True between a snapshot installing its book and the first
+    # accepted depth update bridging last_update_id + 1. While
+    # pending, the book contains state through the snapshot update
+    # id, which is in the future relative to any stale depth event
+    # still replaying toward it, so no sample may be emitted.
+    pending_sync = False
     breaks = {"recovery": 0, "event_gap": 0, "invalid": 0,
               "sequence": 0}
     dropped_unsynced = 0
     equal_timestamp_updates = 0
     snapshot_floor_ms = None
     missing_sequence_records = 0
+    stale_groups_before_sync = 0
+    stale_updates_before_sync = 0
+    duplicate_only_groups = 0
 
     def emit(sample_t):
         nonlocal prev_mid, depth_updates, crossed, locked, empty
@@ -446,8 +470,14 @@ def session_features_with_meta(session_dir):
             last_u_last = rec.get("last_update_id")
             # Without a last_update_id, continuity from this
             # snapshot cannot be verified; depth is refused until
-            # a snapshot that carries one resynchronizes.
+            # a snapshot that carries one resynchronizes. With
+            # one, synchronization is still pending until an
+            # accepted update bridges last_update_id + 1; stale
+            # duplicate-only groups before that bridge expose no
+            # samples and start no grid.
             synced = last_u_last is not None
+            pending_sync = synced
+            last_depth_ms = None
             # No sample earlier than the snapshot as-of time may
             # use this book. _validate_snapshot_timing already
             # rejected earlier subsequent depth; this floor keeps
@@ -505,8 +535,6 @@ def session_features_with_meta(session_dir):
                     seq_gap = True
             apply_group.append(rec)
             last_u_last = max(last_u_last or u_last, u_last)
-        gap_break = (last_depth_ms is not None and grid_t is not None
-                     and time_ms - last_depth_ms > MAX_EVENT_GAP_MS)
         if seq_gap:
             # Unverified discontinuity: the retained book may be
             # corrupt. Clear it and refuse depth until a snapshot
@@ -514,9 +542,34 @@ def session_features_with_meta(session_dir):
             break_segment("sequence")
             bids, asks = {}, {}
             synced = False
+            pending_sync = False
             dropped_unsynced += len(group)
-            last_depth_ms = time_ms
+            last_depth_ms = None
             continue
+        if not apply_group:
+            # Duplicate-only group: every record was already
+            # incorporated. It carries no new book information, so
+            # it must not initialize or advance the sampling grid,
+            # update the last accepted depth time, or maintain
+            # artificial continuity across a silence. Before
+            # synchronization this is the stale-replay case: the
+            # snapshot book is future state relative to these
+            # events and emitting it would contaminate samples.
+            if pending_sync:
+                stale_groups_before_sync += 1
+                stale_updates_before_sync += len(group)
+            else:
+                duplicate_only_groups += 1
+            continue
+        if pending_sync:
+            # First accepted update after the snapshot. The
+            # sequence check above rejected any record starting
+            # after last_update_id + 1, so this group bridges the
+            # snapshot and synchronization succeeds here, at this
+            # event time, and not before.
+            pending_sync = False
+        gap_break = (last_depth_ms is not None and grid_t is not None
+                     and time_ms - last_depth_ms > MAX_EVENT_GAP_MS)
         if gap_break:
             # Verified sequence-contiguous inactivity: retain
             # the book,
@@ -564,6 +617,9 @@ def session_features_with_meta(session_dir):
         "dropped_unsynced_updates": int(dropped_unsynced),
         "equal_timestamp_updates": int(equal_timestamp_updates),
         "missing_sequence_records": int(missing_sequence_records),
+        "stale_groups_before_sync": int(stale_groups_before_sync),
+        "stale_updates_before_sync": int(stale_updates_before_sync),
+        "duplicate_only_groups": int(duplicate_only_groups),
     }
     return (feats, np.asarray(times, dtype=np.int64),
             np.asarray(segments, dtype=np.int64), validity)
@@ -665,15 +721,10 @@ def make_causal_windows_with_meta(features, sample_times=None,
         start = run_lo + history
         while start + window <= run_hi:
             if date_bounds_ms is not None:
-                lo_ms, hi_ms = date_bounds_ms
-                # Strictly inside the partition: the first
-                # history sample summarizes (t-1s, t] and its
-                # return references the midpoint at t-1s, so
-                # t must exceed lo_ms + 1000 for no raw
-                # contribution from the preceding partition to
-                # enter the history.
-                if sample_times[start - history] <= lo_ms + 1000 \
-                        or sample_times[start + window - 1] >= hi_ms:
+                if not utc_window_eligible(
+                        sample_times[start - history],
+                        sample_times[start + window - 1],
+                        date_bounds_ms):
                     boundary_exclusions += 1
                     start += window
                     continue
@@ -873,11 +924,15 @@ def _validate_cache_structure(blob, cache_path, prov, split, window):
             raise ValueError(
                 f"cache {cache_path} {symbol} target is not "
                 f"exactly {window} sampled seconds")
-        if bounds is not None and n and (
-                hist.min() < bounds[0] or end.max() >= bounds[1]):
+        if bounds is not None and n and not all(
+                utc_window_eligible(int(h), int(e), bounds)
+                for h, e in zip(hist, end)):
             raise ValueError(
                 f"cache {cache_path} {symbol} window timestamps "
-                f"outside frozen {split} UTC bounds {bounds}")
+                f"outside frozen {split} UTC bounds {bounds} "
+                "under the shared extraction eligibility "
+                "predicate (history must start after lo_ms + "
+                "1000)")
         ids = window_ids(
             symbol,
             [session_ids[int(i)][1] for i in session_idx],
@@ -1086,9 +1141,13 @@ def load_split_windows(data_root, manifest, split, symbols=None,
             rec[key] += val[key]
         for key, value in out["reconciliation"].items():
             rec[key] = rec.get(key, 0) + value
-        rec["missing_sequence_records"] = rec.get(
-            "missing_sequence_records", 0) + val.get(
-                "missing_sequence_records", 0)
+        for key in ("missing_sequence_records",
+                    "stale_groups_before_sync",
+                    "stale_updates_before_sync",
+                    "duplicate_only_groups",
+                    "equal_timestamp_updates",
+                    "dropped_unsynced_updates"):
+            rec[key] = rec.get(key, 0) + val.get(key, 0)
     windows, regimes, excluded, last_state, meta_arrays = {}, {}, {}, {}, {}
     payload = {}
     for symbol in sorted(per_symbol):
