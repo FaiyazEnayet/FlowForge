@@ -179,8 +179,12 @@ def physical_series(windows: np.ndarray, feature_mean: np.ndarray,
 
     Returns a dict of (n_windows, WINDOW) arrays: log returns as-is,
     spread in bps, bid/ask sizes, imbalance, signed trade volume, and
-    trade counts. The signed-flow entry is labeled ``signed_flow``
-    and is trade signed volume, not OFI; see the module docstring.
+    trade counts, plus the log spread and log trade count under their
+    feature names (``log_spread_bps``, ``log_trade_count``) so the
+    joint cross-correlation table, which keys on feature names, sees
+    all five of its series. The signed-flow entry is labeled
+    ``signed_flow`` and is trade signed volume, not OFI; see the
+    module docstring.
     """
     phys = np.asarray(windows, dtype=np.float64) * feature_std \
         + feature_mean
@@ -194,6 +198,8 @@ def physical_series(windows: np.ndarray, feature_mean: np.ndarray,
             "imbalance": phys[:, :, idx["imbalance"]],
             "signed_flow": phys[:, :, idx["signed_flow"]],
             "trade_count": np.expm1(phys[:, :, idx["log_trade_count"]]),
+            "log_spread_bps": phys[:, :, idx["log_spread_bps"]],
+            "log_trade_count": phys[:, :, idx["log_trade_count"]],
         }
     return out
 
@@ -258,7 +264,7 @@ def cross_correlation_table(series: dict, max_lag: int = CROSS_LAG_MAX,
                 "ci": ci,
                 "n_windows": n,
             })
-    return {"rows": rows, "max_lag": int(max_lag)}
+    return {"rows": rows, "max_lag": int(max_lag), "series": names}
 
 
 # ------------------------------------------------------------- transitions
@@ -805,7 +811,8 @@ def microstructure_report(real: np.ndarray, gen: np.ndarray,
             "label": "book imbalance",
             "rows": imb_rows,
         },
-        "cross_correlations": {"rows": cross_rows},
+        "cross_correlations": {"rows": cross_rows,
+                               "series": list(CROSS_SERIES)},
         "transitions": trans,
         "return_tails": tails,
         "volatility_clustering": {"rows": vol_rows},
