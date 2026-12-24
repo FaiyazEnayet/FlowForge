@@ -175,6 +175,49 @@ def test_stage3_flowforge_15_cross_corr_symmetric_pair_listed_once():
     assert lags == {-1, 0, 1}
 
 
+def test_report_cross_correlations_cover_all_five_series():
+    # The report promises joint lead-lag cross-correlations across
+    # signed flow, imbalance, return, spread, and trade count: all
+    # ten unordered pairs at lags -5..5. The physical series dict
+    # names its spread and count entries spread_bps and trade_count,
+    # which never matched the log_spread_bps / log_trade_count names
+    # the cross table looks for, so those two series silently
+    # dropped out and only three pairs were ever reported.
+    from itertools import combinations
+
+    from flowforge.microstructure_metrics import (
+        CROSS_SERIES, microstructure_report, physical_series)
+    rng = np.random.default_rng(4)
+    n = 48
+    w = rng.normal(size=(n, WINDOW, N_FEATURES))
+    # known answer inside the table: the log spread is the signed
+    # flow delayed by exactly 2 seconds, so the signed_flow /
+    # log_spread_bps correlation peaks at lag +2 near 1
+    flow = rng.normal(size=(n, WINDOW))
+    w[:, :, J_FLOW] = flow
+    w[:, 2:, J_SPR] = flow[:, :-2]
+    w[:, :2, J_SPR] = rng.normal(size=(n, 2))
+    phys = physical_series(w, MEAN0, STD1)
+    assert np.array_equal(phys["log_spread_bps"], w[:, :, J_SPR])
+    assert np.array_equal(phys["log_trade_count"], w[:, :, J_CNT])
+    rep = microstructure_report(w, w, MEAN0, STD1, n_boot=10, seed=0)
+    cross = rep["cross_correlations"]
+    assert cross["series"] == list(CROSS_SERIES)
+    pairs = {(r["series_a"], r["series_b"]) for r in cross["rows"]}
+    assert pairs == set(combinations(CROSS_SERIES, 2))
+    assert len(cross["rows"]) == 10 * 11
+    rows = {(r["series_a"], r["series_b"], r["lag"]): r
+            for r in cross["rows"]}
+    peak = rows[("signed_flow", "log_spread_bps", 2)]
+    assert peak["real"] > 0.9
+    assert peak["real"] > rows[("signed_flow", "log_spread_bps", 0)]["real"]
+    assert abs(peak["baseline"]) < 0.3
+    # trade count pairs are present with finite values too
+    count_row = rows[("log_ret", "log_trade_count", 0)]
+    assert np.isfinite(count_row["real"])
+    assert np.isfinite(count_row["gen"])
+
+
 # ------------------------------------------- transitions
 
 def test_stage3_flowforge_15_spread_transition_rates_known_answer():
