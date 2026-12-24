@@ -385,9 +385,9 @@ def test_segment_ids_valid_path_pinned():
 def test_block_retrieval_requires_continuity_metadata():
     x = _synth_windows(n=20)
     regimes = np.zeros((20, 2))
-    with pytest.raises(ValueError, match="requires session_ids"):
+    with pytest.raises(ValueError, match="requires both session_ids"):
         RegimeMatchedChunkCopyBaseline(x, regimes, block_len=4)
-    with pytest.raises(ValueError, match="requires session_ids"):
+    with pytest.raises(ValueError, match="requires both session_ids"):
         MovingBlockResampler(x, block_len=4)
     # block_len=1 copies whole windows only, so no metadata needed.
     RegimeMatchedChunkCopyBaseline(x, regimes, block_len=1)
@@ -404,8 +404,14 @@ def test_attractive_block_across_boundary_is_excluded():
     regimes[0:4] = 1.0
     regimes[8:12] = 2.0
     sessions = np.array([0] * 6 + [1] * 6)
+    # Session identity alone is no longer enough: an internal
+    # recovery gap would be invisible.
+    with pytest.raises(ValueError, match="requires both"):
+        RegimeMatchedChunkCopyBaseline(
+            x, regimes, block_len=4, session_ids=sessions)
     baseline = RegimeMatchedChunkCopyBaseline(
-        x, regimes, block_len=4, session_ids=sessions)
+        x, regimes, block_len=4, session_ids=sessions,
+        segment_ids=np.zeros(12, dtype=np.int64))
     assert 4 not in baseline.valid_starts_
     assert 5 not in baseline.valid_starts_
     _, stats = baseline.generate(4, np.zeros((4, 1)), seed=0)

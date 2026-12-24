@@ -101,9 +101,11 @@ def test_train_checkpoint_resume_and_npz_scoring(arch, tmp_path):
     assert 1 <= len(ckpts) <= 2
 
     resumed = train(_cfg(arch, max_steps=6), train_split, val_split, out,
-                    resume=os.path.join(out, "best.pt"),
+                    resume=os.path.join(out, "last.pt"),
                     model_overrides=TINY[arch])
     assert resumed["steps"] == 6
+    assert os.path.exists(os.path.join(out, "last.pt"))
+    assert os.path.exists(os.path.join(out, "registry.jsonl"))
 
     npz_path = str(tmp_path / f"gen-{arch}.npz")
     shapes = export_npz(os.path.join(out, "best.pt"), npz_path,
@@ -118,17 +120,144 @@ def test_train_checkpoint_resume_and_npz_scoring(arch, tmp_path):
 
 
 def test_load_train_val_cache_roundtrip(tmp_path):
-    train_split, val_split = fixture_windows(n=16, seed=5)
-    for name, split in (("train", train_split), ("val", val_split)):
-        payload = {}
-        for symbol, entry in split.items():
-            payload[symbol] = entry["windows"]
-            payload[f"{symbol}__regime"] = entry["regimes"]
-        np.savez_compressed(tmp_path / f"{name}-w60-causal.npz", **payload)
-    loaded_train, loaded_val = load_train_val(cache_dir=str(tmp_path))
-    assert loaded_train["BTCUSDT"]["windows"].shape == \
-        train_split["BTCUSDT"]["windows"].shape
-    assert loaded_val["ETHUSDT"]["regimes"].shape == \
-        val_split["ETHUSDT"]["regimes"].shape
+    # Provenance caches are built by the benchmark loader from
+    # fixture sessions; identity-free npz files are rejected.
+    import datetime as dt
+
+    from flowforge.bench.data import load_split_windows
+    from tests.test_depth_audit_fixes import _manifest, _write_session
+
+    def epoch(iso):
+        return int(dt.datetime.fromisoformat(iso).timestamp() * 1000)
+
+    _write_session(tmp_path, "BTCUSDT", "s-train",
+                   epoch("2026-12-17T06:00:00+00:00"))
+    _write_session(tmp_path, "BTCUSDT", "s-val",
+                   epoch("2026-12-21T00:00:00+00:00"))
+    manifest = _manifest()
+    cache_dir = tmp_path / "cache"
+    cache_dir.mkdir()
+    for split in ("train", "val"):
+        load_split_windows(
+            str(tmp_path), manifest, split,
+            cache_path=str(cache_dir / f"{split}-w60-causal.npz"))
+    loaded_train, loaded_val = load_train_val(cache_dir=str(cache_dir))
+    assert loaded_train["BTCUSDT"]["windows"].shape[1:] == (60, 12)
+    assert loaded_val["BTCUSDT"]["regimes"].shape[1] == 4
+    assert loaded_train["BTCUSDT"]["ordered_window_ids_hash"]
+    # Swapping the validation cache into the training slot fails.
+    import shutil
+    shutil.copy(cache_dir / "val-w60-causal.npz",
+                cache_dir / "train-w60-causal.npz")
+    with pytest.raises(ValueError, match="provenance mismatch"):
+        load_train_val(cache_dir=str(cache_dir))
     with pytest.raises(FileNotFoundError):
         load_train_val(cache_dir=str(tmp_path / "missing"))
+
+
+@pytest.mark.parametrize("arch", ["flow", "transformer"])
+def test_resume_exact_parity_cpu(arch, tmp_path):
+    # Uninterrupted 12 steps vs 5 steps, checkpoint, fresh train()
+    # call resumed to 12: batch indices, losses, model, optimizer,
+    # and RNG state must match exactly on CPU.
+    train_split, val_split = fixture_windows(n=32, seed=11)
+    cfg = _cfg(arch, max_steps=12, eval_every=1000, patience=10)
+    out_a = str(tmp_path / "full")
+    train(cfg, train_split, val_split, out_a,
+          model_overrides=TINY[arch])
+    out_b = str(tmp_path / "split")
+    train(_cfg(arch, max_steps=5, eval_every=1000, patience=10),
+          train_split, val_split, out_b, model_overrides=TINY[arch])
+    train(cfg, train_split, val_split, out_b,
+          resume=os.path.join(out_b, "last.pt"),
+          model_overrides=TINY[arch])
+    blob_a = torch.load(os.path.join(out_a, "last.pt"),
+                        weights_only=False)
+    blob_b = torch.load(os.path.join(out_b, "last.pt"),
+                        weights_only=False)
+    assert blob_a["batch_index_history"] == \
+        blob_b["batch_index_history"]
+    assert blob_a["loss_history"] == blob_b["loss_history"]
+    for key in blob_a["model"]:
+        assert torch.equal(blob_a["model"][key], blob_b["model"][key]), key
+    state_a = blob_a["optimizer"]["state"]
+    state_b = blob_b["optimizer"]["state"]
+    for pid in state_a:
+        for key in ("exp_avg", "exp_avg_sq"):
+            assert torch.equal(state_a[pid][key], state_b[pid][key])
+    assert blob_a["stale"] == blob_b["stale"]
+    assert blob_a["rng"]["batcher"] == blob_b["rng"]["batcher"]
+    assert torch.equal(blob_a["rng"]["torch_cpu"],
+                       blob_b["rng"]["torch_cpu"])
+
+
+def test_resume_rejects_incompatible_config(tmp_path):
+    train_split, val_split = fixture_windows(n=32, seed=12)
+    out = str(tmp_path / "run")
+    train(_cfg("flow", max_steps=2, eval_every=1000),
+          train_split, val_split, out, model_overrides=TINY["flow"])
+    with pytest.raises(ValueError, match="identity mismatch"):
+        train(_cfg("flow", max_steps=4, eval_every=1000, lr=1e-3),
+              train_split, val_split, out,
+              resume=os.path.join(out, "last.pt"),
+              model_overrides=TINY["flow"])
+
+
+@pytest.mark.parametrize("grad_checkpointing", [False, True])
+def test_transformer_causal_mask_regression(grad_checkpointing):
+    torch.manual_seed(0)
+    model = build_model("transformer", grad_checkpointing=
+                        grad_checkpointing, **TINY["transformer"])
+    model.train()
+    x = torch.randn(2, 60, 12)
+    sid = torch.tensor([0, 1])
+    regime = torch.randn(2, 4)
+
+    def predict(inputs):
+        start = model.start.expand(2, 1, model.d_model)
+        tokens = torch.cat([start, model.in_proj(inputs[:, :-1])],
+                           dim=1)
+        return model._encode(tokens, sid, regime)
+
+    mean, logscale = predict(x)
+    i = 20
+    mutated = x.clone()
+    mutated[:, i:] = mutated[:, i:] * 100 + 50
+    mean2, logscale2 = predict(mutated)
+    # Shifted-input convention: predictions through step i read
+    # tokens up to x[i-1], so mutating x[i:] cannot move them.
+    assert torch.allclose(mean[:, :i + 1], mean2[:, :i + 1],
+                          atol=1e-6)
+    assert torch.allclose(logscale[:, :i + 1], logscale2[:, :i + 1],
+                          atol=1e-6)
+    assert not torch.allclose(mean[:, i + 1:], mean2[:, i + 1:])
+
+
+def test_transformer_unmasked_negative_control():
+    # Removing the causal mask must break the invariance above,
+    # proving the regression test can catch future-token leakage.
+    import torch.nn as nn
+
+    torch.manual_seed(0)
+    model = build_model("transformer", **TINY["transformer"])
+    model.eval()
+    x = torch.randn(2, 60, 12)
+    sid = torch.tensor([0, 1])
+    regime = torch.randn(2, 4)
+
+    def predict_unmasked(inputs):
+        start = model.start.expand(2, 1, model.d_model)
+        tokens = torch.cat([start, model.in_proj(inputs[:, :-1])],
+                           dim=1)
+        n, steps, _ = tokens.shape
+        pos = model.pos_emb(torch.arange(steps))
+        cond = model.symbol_emb(sid) + model.regime_proj(regime)
+        h = tokens + pos[None] + cond[:, None]
+        h = model.encoder(h)  # no mask: future tokens visible
+        return model.mean_head(model.out_norm(h))
+
+    mean = predict_unmasked(x)
+    mutated = x.clone()
+    mutated[:, 20:] = mutated[:, 20:] * 100 + 50
+    mean2 = predict_unmasked(mutated)
+    assert not torch.allclose(mean[:, :21], mean2[:, :21], atol=1e-6)

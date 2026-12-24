@@ -1,12 +1,19 @@
 # FlowForge Depth benchmark v1: specification
 
 Status: pre-registered Dec 24, 2026, before any depth model is trained.
-Headline metrics and splits are frozen for v1. One correction was
-registered the same day, before any model result existed: the original
-regime conditioning used each target window's own summary, which no
-generator has at generation time. Conditioning is now causal, as
-specified below and recorded in docs/depth-causal-correction.md.
-Changing metrics, splits, or the gate after seeing model results
+Headline metrics and splits are frozen for v1. Corrections registered
+the same day, before any official model result existed: causal
+conditioning replaced the original oracle regime summary, and an
+external audit then required split and cache identity enforcement,
+causal persistence, exact Wasserstein-1 (metric revision
+depth-metrics-v2), extraction edge-case fixes (extraction revision
+depth-extract-v2), complete checkpoint resume, and a
+machine-enforced gate. All are recorded in
+docs/depth-causal-correction.md. Preliminary 250-step development
+measurements were observed before this revision; the gate below is
+frozen before the official corrected-model comparison, and no claim
+is made that no earlier neural validation numbers were seen.
+Changing metrics, splits, or the gate after official model results
 would turn the benchmark into a tuning target, so further changes
 require a new version.
 
@@ -33,9 +40,20 @@ recorded data is never redistributed through this repo.
   and model tuning use train only. Validation is for model selection.
   Test is touched once per model family for headline numbers. Windows
   and their history never cross session boundaries, recovery
-  snapshots, event gaps over 5 seconds, or invalid samples. No
-  random-window splits across days. Target-derived statistics appear
-  in scoring only, never as conditioning.
+  snapshots, event gaps over 5 seconds, or invalid samples, and a
+  retained window's history plus target must lie inside its split's
+  UTC dates. No random-window splits across days. Target-derived
+  statistics appear in scoring only, never as conditioning.
+- Identity rules: the manifest is validated for session
+  disjointness across splits, frozen UTC dates, and quarantine
+  exclusion. Feature caches embed provenance (manifest SHA-256,
+  split, session list, feature schema hash, extraction revision,
+  per-window session, segment, and timestamps, array digests) and
+  loaders reject any cache whose identity does not match the
+  request exactly. Shape compatibility never establishes identity.
+  Generated exports carry a sidecar manifest binding them to the
+  scored population and conditioning; official scoring rejects
+  unpaired arrays, and exploratory scoring is labeled as such.
 - Licensing: recorded Binance data is read from a local path only.
   Publish code, aggregate statistics, and findings. No raw data, and
   no synthetic data or model weights until a documented licensing
@@ -82,8 +100,11 @@ per symbol and no code changes.
 
 All components are lower-better. The headline composite is their mean.
 
-1. Marginal: mean per-feature 1D Wasserstein-1 distance between real
-   and generated windows, normalized by the real feature std.
+1. Marginal: mean per-feature exact empirical 1D Wasserstein-1
+   distance between real and generated windows, normalized by the
+   real feature std. Exact means CDF integration over the combined
+   support; the retired 2001-point quantile approximation is
+   preserved only as the previous metric revision.
 2. Temporal: mean absolute autocorrelation error at lags 1, 5, 10
    seconds for returns, absolute returns, spread, and imbalance.
 3. Conditional: mean of spread-by-volatility-tercile error, imbalance
@@ -95,15 +116,37 @@ All components are lower-better. The headline composite is their mean.
 4. Validity: mean rate of nonpositive spread, out-of-range imbalance,
    negative depth, and nonfinite values in generated windows.
 
+Missing-support policy: a volatility tercile with real support but
+no generated support, or a responsiveness estimate with fewer than
+10 qualifying seconds on either side, is recorded as missing
+support and marks the method inestimable and ineligible for the
+gate as a candidate. The numeric component is a deterministic
+lower bound, never a silent zero: a missing tercile is charged the
+distance to the nearest occupied generated bin mean, and a missing
+responsiveness estimate is charged the full real response
+magnitude. Frozen persistence, whose missing support is
+definitional, therefore keeps a numeric composite for comparison
+while remaining flagged. Tied tercile edges collapse bins
+deterministically and are recorded. Nonfinite generated values
+mark the composite NaN and inestimable.
+
 Secondary diagnostics (per-feature marginals, per-series ACF errors,
-conditional components, validity rates) are reported in the JSON but
-never redefine a headline miss as a win.
+conditional components, validity rates, depth-imbalance consistency
+residuals, nested-depth violations, zero-trade consistency, and raw
+versus projected validity for projected generators) are reported in
+the JSON but never redefine a headline miss as a win. The physical
+projection is part of the neural generator definition; its
+correction frequency and magnitude are reported so validity is
+never improved silently.
 
 ## Baselines (frozen set)
 
-- Persistence: hold each target window's first book state, flow zero.
-  Conditioning: first second of the target window. A control, not a
-  causal competitor.
+- Persistence: hold the last observable historical book state
+  frozen, flow features at no-change values. Causal, and an
+  auxiliary sanity control in the gate; it receives the last book
+  state rather than the regime summary, so it is not an
+  information-parity rival. The retired first-target-state version
+  is a labeled diagnostic outside the gate.
 - Chunk-copy: whole train windows, unconditional, seeded.
 - Causal regime retrieval: exact nearest train window by causal
   regime vector, same symbol, distance standardized by train regime
@@ -111,7 +154,9 @@ never redefine a headline miss as a win.
   generator must beat under information parity. A stochastic variant
   draws uniformly among the eight nearest candidates, seeded.
 - Gaussian VAR(1): linear dynamics on standardized features with
-  Gaussian residuals, fit inside train windows only.
+  Gaussian residuals, fit inside train windows only, scored raw.
+  A projected variant is a labeled diagnostic so the validity
+  asymmetry against projected neural generators is explicit.
 - Oracle regime chunk-copy (diagnostic only): the retired baseline
   that matched on each target window's own regime summary. Reported
   solely to quantify the original conditioning flaw. It never enters
@@ -129,9 +174,17 @@ rule registered before model results, not a scientific constant: it
 exists so substantial compute is not spent chasing negligible gains.
 Generation for the gate is paired: each validation window is
 generated conditional on its own causal regime vector, the same
-information retrieval receives. If neither track clears the gate
-inside the bake-off budget, neither scales, and the null is reported
-with the same prominence as a win.
+information retrieval receives. Causal retrieval with k=1 is the
+registered primary comparator; the k=8 stochastic variant is a
+secondary comparator and is never substituted after results arrive.
+The gate is implemented in flowforge/bench/gate.py as an auditable
+decision object (per asset and pooled, every criterion with value,
+comparator, and threshold), rejects oracle and diagnostic methods
+categorically, and requires identical comparison identity.
+Checkpoint selection evaluates all validation windows by default.
+If neither track clears the gate inside the bake-off budget,
+neither scales, and the null is reported with the same prominence
+as a win.
 
 ## Running
 
@@ -143,4 +196,15 @@ with the same prominence as a win.
 Outputs are aggregate scores and counts only. The causal feature
 cache (train-w60-causal.npz, val-w60-causal.npz) is a local
 convenience outside the repo; delete it to force re-extraction.
-Pre-correction caches without causal regime arrays are rejected.
+Caches without provenance, or with mismatched manifest, split,
+schema, revision, session list, or digests, are rejected.
+
+Before official training or scoring, run the strict preflight:
+
+    python -m flowforge.bench preflight \
+        --manifest split-manifest.json --cache-dir depth-cache
+
+It verifies manifest integrity, split disjointness, cache
+provenance and digests, protocol revisions, baseline identities,
+and the test seal without reading any test cache or recording, and
+fails closed on any violated invariant.

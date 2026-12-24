@@ -6,11 +6,11 @@ import os
 import numpy as np
 import pytest
 
-from flowforge.bench.baselines import (GaussianVARBaseline,
-                                       causal_retrieval_windows,
-                                       chunk_copy_windows,
-                                       oracle_regime_chunk_copy_windows,
-                                       persistence_windows)
+from flowforge.bench.baselines import (
+    GaussianVARBaseline, causal_persistence_windows,
+    causal_retrieval_windows, chunk_copy_windows,
+    oracle_first_target_state_persistence_windows,
+    oracle_regime_chunk_copy_windows)
 from flowforge.bench.data import (FEATURE_NAMES, load_manifest,
                                  make_causal_windows, make_windows,
                                  regime_summary, session_features,
@@ -33,7 +33,9 @@ def _windows(n=40, steps=60, seed=0, scale=1.0):
 def test_wasserstein_known_answers():
     assert wasserstein1([0.0, 1.0], [0.0, 1.0]) == pytest.approx(0.0)
     assert wasserstein1([0.0], [2.0]) == pytest.approx(2.0)
-    assert wasserstein1([0.0, 2.0], [1.0]) == pytest.approx(0.5)
+    # Exact empirical W1 is 1.0 here; the retired quantile
+    # approximation returned 0.5.
+    assert wasserstein1([0.0, 2.0], [1.0]) == pytest.approx(1.0)
 
 
 def test_identical_windows_score_near_zero():
@@ -52,10 +54,14 @@ def test_shifted_windows_score_worse_than_copy():
 
 def test_persistence_freezes_book_and_zeroes_flow():
     real = _windows(n=5)
-    gen = persistence_windows(real)
-    assert np.allclose(gen[:, 1:, 1], real[:, :1, 1])
+    last_states = real[:, 0, :].copy()
+    gen = causal_persistence_windows(last_states, steps=60)
+    assert np.allclose(gen[:, :, 1], last_states[:, None, 1])
     assert np.all(gen[:, :, 0] == 0.0)
     assert np.all(gen[:, :, 9] == 0.0)
+    # The retired oracle version reads the target's first second.
+    oracle = oracle_first_target_state_persistence_windows(real)
+    assert np.allclose(oracle[:, :, 1], real[:, :1, 1])
 
 
 def test_chunk_copy_draws_only_from_train():

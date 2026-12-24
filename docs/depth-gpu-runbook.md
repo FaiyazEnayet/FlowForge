@@ -59,22 +59,41 @@ both tracks race under identical conditions.
     python -m flowforge.depth_models train --arch transformer --cache-dir depth-cache --out runs/transformer-seed0
 
 Defaults are the frozen bake-off budget: 8000 steps, batch 64,
-evaluation every 1000 steps on 512 validation windows per symbol,
+evaluation every 1000 steps on all validation windows per symbol,
 early stop after 4 stale evaluations, hard cap 300 minutes per
 track. Heartbeat lines print at every evaluation. Checkpoints save
-atomically every 15 minutes, newest two kept, plus best.pt.
+atomically every 15 minutes, newest two kept, plus last.pt (the
+resumable continuation state) and best.pt (model selection only).
+Each run directory carries registry.jsonl and an immutable
+experiment id derived from config, data fingerprints, and protocol
+revisions; a different experiment cannot overwrite a completed run.
 
-If power cuts or the run stops, resume from the newest checkpoint:
+Before training, run the strict preflight and stop if it fails:
+
+    python -m flowforge.bench preflight --manifest depth-cache/split-manifest.json --cache-dir depth-cache
+
+If power cuts or the run stops, resume from last.pt, never best.pt:
 
     ls runs/flow-seed0
-    python -m flowforge.depth_models train --arch flow --cache-dir depth-cache --out runs/flow-seed0 --resume runs/flow-seed0/best.pt
+    python -m flowforge.depth_models train --arch flow --cache-dir depth-cache --out runs/flow-seed0 --resume runs/flow-seed0/last.pt
+
+Resume restores model, optimizer, batcher and torch RNG, AMP
+scaler, early-stopping state, and elapsed budget, and rejects
+changed data, architecture, seed, or hyperparameters. Only budget
+extensions (steps, minutes, patience, eval and checkpoint cadence)
+may change.
 
 ## 6. Generate and score
 
     python -m flowforge.depth_models generate --checkpoint runs/flow-seed0/best.pt --cache-dir depth-cache --out runs/gen-flow.npz
     python -m flowforge.depth_models generate --checkpoint runs/transformer-seed0/best.pt --cache-dir depth-cache --out runs/gen-transformer.npz
-    python -m flowforge.bench --data-root . --manifest depth-cache/split-manifest.json --split val --cache-dir depth-cache --synthetic-npz runs/gen-flow.npz --out runs/report-flow.json --md runs/leaderboard-flow.md
-    python -m flowforge.bench --data-root . --manifest depth-cache/split-manifest.json --split val --cache-dir depth-cache --synthetic-npz runs/gen-transformer.npz --out runs/report-transformer.json --md runs/leaderboard-transformer.md
+    python -m flowforge.bench --data-root . --manifest depth-cache/split-manifest.json --split val --cache-dir depth-cache --synthetic-npz runs/gen-flow.npz --official --out runs/report-flow.json --md runs/leaderboard-flow.md
+    python -m flowforge.bench --data-root . --manifest depth-cache/split-manifest.json --split val --cache-dir depth-cache --synthetic-npz runs/gen-transformer.npz --official --out runs/report-transformer.json --md runs/leaderboard-transformer.md
+
+Generation writes a provenance sidecar beside each npz
+(gen-flow.npz.manifest.json). Official scoring verifies it against
+the scored population and conditioning and rejects unpaired
+arrays.
 
 ## 7. Send back
 
@@ -93,6 +112,7 @@ docs/depth-benchmark.md decides scaling: beat chunk-copy and
 persistence on the validation composite, conditional and temporal
 components no worse than causal regime retrieval, and at least
 5 percent relative composite improvement over causal regime
-retrieval. If neither track clears it, neither scales. The old
-pre-correction cache files and bundle are obsolete; use only the
-causal cache files listed in step 3.
+retrieval. If neither track clears it, neither scales. All earlier
+cache files and bundles are obsolete; use only the provenance
+cache files listed in step 3, rebuilt under extraction revision
+depth-extract-v2.

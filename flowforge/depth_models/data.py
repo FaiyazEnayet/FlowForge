@@ -21,9 +21,12 @@ import os
 
 import numpy as np
 
-from ..bench.data import (FEATURE_NAMES, REGIME_NAMES, WINDOW,
-                          load_manifest, load_split_windows,
-                          regime_summary)
+from ..bench.data import (EXTRACTION_REVISION, FEATURE_NAMES,
+                          REGIME_NAMES, WINDOW, array_digest,
+                          canonical_json_sha256, load_manifest,
+                          load_split_windows, manifest_sha256,
+                          ordered_ids_hash, regime_summary,
+                          split_sessions, window_ids)
 
 SYMBOLS = ("BTCUSDT", "ETHUSDT")
 __all__ = ["SYMBOLS", "REGIME_NAMES", "regime_summary", "Normalizer",
@@ -37,6 +40,26 @@ def split_windows(split):
 
 def split_regimes(split):
     return {symbol: entry["regimes"] for symbol, entry in split.items()}
+
+
+def split_fingerprint(split):
+    """Content fingerprint of a split: array digests plus provenance."""
+    payload = {}
+    for symbol in sorted(split):
+        entry = split[symbol]
+        payload[symbol] = {
+            "windows": array_digest(entry["windows"]),
+            "regimes": array_digest(entry["regimes"]),
+            "provenance_manifest_sha256": entry.get(
+                "provenance", {}).get("manifest_sha256"),
+            "ordered_window_ids_hash": entry.get(
+                "ordered_window_ids_hash"),
+        }
+    return canonical_json_sha256(payload)
+
+
+def normalizer_fingerprint(normalizer):
+    return canonical_json_sha256(normalizer.to_dict())
 
 
 class Normalizer:
@@ -118,17 +141,40 @@ def _check(split_data, split):
     return split_data
 
 
+def _attach_identity(split_data, manifest, split, meta):
+    rows = split_sessions(manifest, split)
+    session_names = [r["session"] for r in rows]
+    for symbol, entry in split_data.items():
+        wm = meta["window_meta"][symbol]
+        sessions = [session_names[i] for i in wm["session_idx"]]
+        entry["window_ids"] = window_ids(
+            symbol, sessions, wm["segment_ids"], wm["target_start_ms"])
+        entry["ordered_window_ids_hash"] = ordered_ids_hash(
+            entry["window_ids"])
+        entry["conditioning_hash"] = array_digest(entry["regimes"])
+        entry["provenance"] = meta["provenance"]
+        entry["last_history_state"] = meta["last_history_state"][symbol]
+    return split_data
+
+
 def load_train_val(cache_dir=None, data_root=None, manifest_path=None,
                    jobs=1):
     """Return (train_split, val_split) with causal regimes.
 
-    Cache mode reads train-w60-causal.npz / val-w60-causal.npz
-    written by the benchmark CLI. Manifest mode extracts from local
-    sessions. There is deliberately no test argument. Pre-correction
-    caches without causal regime arrays are rejected.
+    Cache mode reads train-w60-causal.npz / val-w60-causal.npz and
+    enforces embedded provenance: split identity, extraction
+    revision, feature schema, session list, and array digests.
+    When manifest_path is also given, caches must match that exact
+    manifest; without it, train and validation caches must still
+    share one manifest hash and disjoint session lists, so a
+    validation cache copied into the training slot is rejected.
+    There is deliberately no test argument.
     """
     if cache_dir:
+        manifest = load_manifest(manifest_path) if manifest_path \
+            else None
         out = []
+        provenances = []
         for split in ("train", "val"):
             path = os.path.join(cache_dir, f"{split}-w{WINDOW}-causal.npz")
             if not os.path.exists(path):
@@ -136,18 +182,33 @@ def load_train_val(cache_dir=None, data_root=None, manifest_path=None,
                     f"missing causal feature cache {path}; run the "
                     "benchmark CLI with --cache-dir first, or pass "
                     "--data-root/--manifest")
-            blob = np.load(path)
-            split_data = {}
-            for key in blob.files:
-                if key.endswith("__regime") or key.endswith("__excluded"):
-                    continue
-                if f"{key}__regime" not in blob.files:
-                    raise ValueError(
-                        f"cache {path} has no causal regime array for "
-                        f"{key}; delete it and re-extract")
-                split_data[key] = {"windows": blob[key],
-                                   "regimes": blob[f"{key}__regime"]}
+            if manifest is not None:
+                windows, meta = load_split_windows(
+                    data_root or ".", manifest, split, cache_path=path)
+                split_data = {
+                    symbol: {"windows": windows[symbol],
+                             "regimes": meta["regimes"][symbol]}
+                    for symbol in windows}
+                _attach_identity(split_data, manifest, split, meta)
+            else:
+                split_data, prov = _load_cache_without_manifest(
+                    path, split)
+                provenances.append(prov)
             out.append(_check(split_data, split))
+        if manifest is None:
+            train_prov, val_prov = provenances
+            if train_prov["manifest_sha256"] \
+                    != val_prov["manifest_sha256"]:
+                raise ValueError(
+                    "train and validation caches come from different "
+                    "manifests; refusing unverified pairing")
+            train_sessions = {tuple(x)
+                              for x in train_prov["session_ids"]}
+            val_sessions = {tuple(x) for x in val_prov["session_ids"]}
+            if train_sessions & val_sessions:
+                raise ValueError(
+                    "train and validation caches share sessions; "
+                    "refusing contaminated pairing")
         return out[0], out[1]
     if data_root and manifest_path:
         manifest = load_manifest(manifest_path)
@@ -155,12 +216,80 @@ def load_train_val(cache_dir=None, data_root=None, manifest_path=None,
         for split in ("train", "val"):
             windows, meta = load_split_windows(
                 data_root, manifest, split, jobs=jobs)
-            splits.append(_check(
-                {symbol: {"windows": windows[symbol],
-                          "regimes": meta["regimes"][symbol]}
-                 for symbol in windows}, split))
+            split_data = {
+                symbol: {"windows": windows[symbol],
+                         "regimes": meta["regimes"][symbol]}
+                for symbol in windows}
+            _attach_identity(split_data, manifest, split, meta)
+            splits.append(_check(split_data, split))
         return splits[0], splits[1]
     raise ValueError("pass cache_dir, or data_root plus manifest_path")
+
+
+def _load_cache_without_manifest(path, split):
+    """Cache load when no manifest file is at hand (PC runbook).
+
+    Provenance is still mandatory: split identity, revision, schema,
+    session dates, and digests are verified from the embedded
+    record, and the caller cross-checks train against validation.
+    """
+    import json as _json
+
+    from ..bench.data import (PROVENANCE_SCHEMA, SPLIT_UTC_DATES,
+                              feature_schema_hash)
+    with np.load(path) as blob:
+        if "__provenance_json" not in blob.files:
+            raise ValueError(
+                f"cache {path} has no provenance record; delete it "
+                "and re-extract")
+        prov = _json.loads(bytes(blob["__provenance_json"]).decode())
+        checks = {
+            "schema": PROVENANCE_SCHEMA,
+            "extraction_revision": EXTRACTION_REVISION,
+            "split": split,
+            "window": WINDOW,
+            "feature_schema_hash": feature_schema_hash(),
+        }
+        for key, want in checks.items():
+            if prov.get(key) != want:
+                raise ValueError(
+                    f"cache {path} provenance mismatch on {key}: "
+                    f"{prov.get(key)!r} vs {want!r}")
+        for key, digest in prov.get("array_digests", {}).items():
+            if key not in blob.files \
+                    or array_digest(blob[key]) != digest:
+                raise ValueError(
+                    f"cache {path} array {key} digest mismatch")
+        # Session ids encode start dates; verify split dates.
+        allowed = SPLIT_UTC_DATES.get(split, ())
+        for _symbol, session in prov["session_ids"]:
+            stamp = session.split("-")[1] if "-" in session else ""
+            if not (len(stamp) == 8 and stamp.isdigit()):
+                continue
+            date = f"{stamp[:4]}-{stamp[4:6]}-{stamp[6:8]}"
+            if allowed and date not in allowed:
+                raise ValueError(
+                    f"cache {path} session {session} date {date} "
+                    f"outside frozen {split} dates")
+        split_data = {}
+        session_names = [s for _sym, s in prov["session_ids"]]
+        for key in blob.files:
+            if "__" in key:
+                continue
+            entry = {"windows": blob[key],
+                     "regimes": blob[f"{key}__regime"],
+                     "provenance": prov,
+                     "last_history_state": blob[f"{key}__last_state"]}
+            sessions = [session_names[i]
+                        for i in blob[f"{key}__session_idx"]]
+            entry["window_ids"] = window_ids(
+                key, sessions, blob[f"{key}__segment"],
+                blob[f"{key}__target_start_ms"])
+            entry["ordered_window_ids_hash"] = ordered_ids_hash(
+                entry["window_ids"])
+            entry["conditioning_hash"] = array_digest(entry["regimes"])
+            split_data[key] = entry
+    return split_data, prov
 
 
 def fixture_windows(n=64, seed=0):
@@ -221,9 +350,11 @@ class WindowBatcher:
     def __len__(self):
         return len(self.windows)
 
-    def batch(self, size):
+    def batch(self, size, return_idx=False):
         idx = self.rng.integers(0, len(self.windows), size=size)
-        return (self.windows[idx], self.symbol_ids[idx], self.regimes[idx])
+        out = (self.windows[idx], self.symbol_ids[idx],
+               self.regimes[idx])
+        return (*out, idx) if return_idx else out
 
     def sample_regimes(self, symbol, size, seed):
         """Train causal regime vectors for one symbol, seeded."""

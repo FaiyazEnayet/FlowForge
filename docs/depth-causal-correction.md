@@ -144,3 +144,104 @@ unchanged while moving the oracle diagnostic, candidate keys ignore
 continuations, the boundary sample belongs to the target, scaling
 is train-only, retrieval pools are per symbol, and a recovery
 snapshot breaks the segment with no backfilled samples.
+
+## Audit revision: identity, exact metrics, causal persistence
+
+Registered Dec 24, 2026 after an external audit of draft PR #90
+(head b35abd4) returned FIX FIRST. No official training had started.
+The oracle correction above was verified correct; the items below
+close the remaining blockers before any official run. Preliminary
+250-step development measurements had been observed earlier that
+day; the gate is frozen before the official corrected-model
+comparison.
+
+What changed:
+
+- Split and cache identity is enforced. Manifests are validated for
+  session disjointness, frozen UTC dates, and quarantine exclusion.
+  Caches embed provenance (manifest SHA-256, split, session list,
+  feature schema hash, extraction revision depth-extract-v2,
+  per-window session, segment, and timestamps, array digests) and
+  loaders reject mismatched identity, including a validation cache
+  copied into the training slot. Retained windows must lie, history
+  plus target, inside their split's UTC dates, so the final session
+  of a split cannot leak next-day seconds into a held-out day.
+- Persistence is causal: it holds the last observable historical
+  book state with flow at no-change values. The retired
+  first-target-state version is a labeled diagnostic outside the
+  gate.
+- Wasserstein-1 is exact empirical CDF integration (metric revision
+  depth-metrics-v2). The retired 2001-point quantile approximation
+  returned 0.75 on A=[0,0], B=[0,1,1] where the exact distance is
+  2/3. Results above remain the previous metric revision.
+- Extraction edge cases: all equal-timestamp depth updates apply
+  before a boundary sample; an invalid sample resets the midpoint
+  and breaks continuity; the first post-recovery trade interval is
+  clamped to the segment start; sequence gaps clear the book until
+  a snapshot resynchronizes, while verified sequence-contiguous
+  inactivity retains it; trade and journal ordering are validated.
+- Checkpoint resume restores batcher, NumPy, torch CPU and CUDA
+  RNG, AMP scaler, early-stopping state, elapsed budget, and data
+  and normalizer fingerprints, and rejects incompatible resumes.
+  last.pt is the continuation state; best.pt is selection only.
+  Exact CPU parity between uninterrupted and interrupted-resumed
+  training is regression-tested.
+- The gate is implemented in flowforge/bench/gate.py with an
+  auditable decision object, diagnostic rejection, comparison
+  identity checks, and seed aggregation. Checkpoint selection
+  evaluates all validation windows. Conditional missing support is
+  recorded, marks a candidate gate-ineligible, and is charged a
+  deterministic lower bound instead of a silent zero. Raw versus
+  projected validity and physical consistency residuals are
+  reported. Generated exports carry a provenance sidecar and
+  official scoring rejects unpaired arrays. A strict preflight
+  command verifies identity and the test seal before training.
+
+Incidence audit on the local train and validation recordings
+(test untouched): zero equal-timestamp depth update pairs, zero
+nonmonotonic trade timestamps, zero invalid sample seconds, and
+zero sequence breaks after snapshot resynchronization in both
+splits. Recovery breaks: 2 per symbol in train, 1 per symbol in
+validation. The extraction fixes therefore change no retained
+sample through those paths; counts change only through UTC
+boundary eligibility.
+
+Window reconciliation per symbol. Train: 90 sessions, 323,837
+valid BTC seconds (323,854 ETH), potential 5,310 aligned windows,
+1 lost to segmentation, 92 excluded for history, 9 excluded at the
+UTC boundary, 5,208 retained. Validation: 24 sessions, 86,315
+valid BTC seconds (86,298 ETH), potential 1,415, 0 lost to
+segmentation, 25 excluded for history, 10 excluded at the UTC
+boundary, 1,380 retained. The
+identity potential = retained + history + segmentation + boundary
+holds exactly in both splits. This also reconciles the earlier
+1,416 versus 1,415 validation count: 1,415 is the aligned
+potential inside sessions.
+
+Recomputed validation baselines, seed 0, 1,380 windows per symbol,
+metric revision depth-metrics-v2, extraction revision
+depth-extract-v2, test untouched. Lower is better.
+
+| Symbol | Method | Composite | Marginal | Temporal | Conditional | Validity |
+|---|---|---:|---:|---:|---:|---:|
+| BTCUSDT | causal_regime_retrieval | 0.0232 | 0.0445 | 0.0228 | 0.0256 | 0.0000 |
+| BTCUSDT | causal_regime_retrieval_k8 | 0.0227 | 0.0474 | 0.0256 | 0.0178 | 0.0000 |
+| BTCUSDT | chunk_copy | 0.0486 | 0.0616 | 0.0828 | 0.0501 | 0.0000 |
+| BTCUSDT | gaussian_var | 0.1914 | 0.4800 | 0.0684 | 0.0202 | 0.1970 |
+| BTCUSDT | persistence (causal) | 1.5884 | 5.7000 | 0.4563 | 0.1974 | 0.0000 |
+| BTCUSDT | oracle diagnostic | 0.0165 | 0.0409 | 0.0099 | 0.0151 | 0.0000 |
+| ETHUSDT | causal_regime_retrieval | 0.0705 | 0.2367 | 0.0069 | 0.0383 | 0.0000 |
+| ETHUSDT | causal_regime_retrieval_k8 | 0.0766 | 0.2370 | 0.0455 | 0.0239 | 0.0000 |
+| ETHUSDT | chunk_copy | 0.1159 | 0.2839 | 0.1014 | 0.0785 | 0.0000 |
+| ETHUSDT | gaussian_var | 0.1900 | 0.6173 | 0.0717 | 0.0236 | 0.0473 |
+| ETHUSDT | persistence (causal) | 1.1806 | 4.0175 | 0.4747 | 0.2303 | 0.0000 |
+| ETHUSDT | oracle diagnostic | 0.0681 | 0.2187 | 0.0133 | 0.0404 | 0.0000 |
+
+Chunk-copy at seed 0 is seed-sensitive under this population
+(temporal component across seeds 0 to 9 ranges roughly 0.02 to
+0.10 on BTCUSDT, driven by rare wide-spread windows in the pooled
+autocorrelation). The registered primary comparator remains causal
+retrieval k=1; chunk-copy is a sanity hurdle, not the gate margin.
+Causal retrieval still beats chunk-copy and causal persistence on
+both symbols, and the oracle diagnostic remains lower, as expected
+for information no generator has.

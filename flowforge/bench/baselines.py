@@ -22,11 +22,36 @@ FLOW_FEATURES = ("log_mid_return_bps", "log_trade_count",
                  "log_depth_updates")
 
 
-def persistence_windows(real_windows):
-    """Top-of-book control: hold each real window's first book state.
+def causal_persistence_windows(last_history_states, steps=60):
+    """Causal persistence: hold the last observable historical state.
 
-    Conditioning: the first second of each target window. Flow
-    features are zero because a frozen book does not trade or update.
+    Conditioning: the book state at the final history second
+    (t-1 for a target starting at t), which is observable at
+    generation time. Flow features take their no-change values
+    (zero return, zero trades, zero updates) because a frozen book
+    does not trade or update. Mutating any target observation
+    cannot change this output. Note it receives the last book
+    state, different information from the four-variable regime
+    summary; docs/depth-benchmark.md registers it as an auxiliary
+    sanity control in the gate, not an information-parity rival.
+    """
+    states = np.asarray(last_history_states, dtype=np.float64)
+    if states.ndim != 2 or states.shape[1] != len(FEATURE_NAMES):
+        raise ValueError(
+            f"last_history_states shape {states.shape}, expected "
+            f"(n, {len(FEATURE_NAMES)})")
+    gen = np.repeat(states[:, None, :], steps, axis=1).copy()
+    for name in FLOW_FEATURES:
+        gen[:, :, IDX[name]] = 0.0
+    return gen
+
+
+def oracle_first_target_state_persistence_windows(real_windows):
+    """DIAGNOSTIC ONLY: hold each target window's first book state.
+
+    Reads the first second of the target window, information no
+    generator has at generation time. Kept solely to preserve the
+    retired persistence control for comparison. Never in the gate.
     """
     gen = np.repeat(np.asarray(real_windows)[:, :1, :],
                     real_windows.shape[1], axis=1).copy()

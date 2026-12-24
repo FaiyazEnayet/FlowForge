@@ -165,15 +165,26 @@ def _segment_keys(n: int, session_ids=None, segment_ids=None) -> np.ndarray:
 
 
 def _require_continuity(block_len, session_ids, segment_ids,
-                        assume_single_segment):
-    """Refuse silent single-segment assumption for block retrieval."""
-    if block_len > 1 and session_ids is None and segment_ids is None \
-            and not assume_single_segment:
+                        assume_single_segment, continuity_ids=None):
+    """Refuse silent single-segment assumption for block retrieval.
+
+    Official paths must supply both session_ids and segment_ids
+    (session identity alone cannot prove no internal recovery gap
+    occurred), or one globally unique continuity_ids array encoding
+    both. assume_single_segment remains for declared fixtures.
+    """
+    if block_len <= 1 or assume_single_segment:
+        return
+    if continuity_ids is not None:
+        return
+    if session_ids is None or segment_ids is None:
         raise ValueError(
-            "block retrieval with block_len > 1 requires session_ids "
-            "or segment_ids so copied blocks cannot silently span a "
-            "recording boundary; pass assume_single_segment=True only "
-            "when the array is one continuous segment")
+            "block retrieval with block_len > 1 requires both "
+            "session_ids and segment_ids (or globally unique "
+            "continuity_ids) so copied blocks cannot silently span "
+            "a recording or recovery boundary; pass "
+            "assume_single_segment=True only when the array is one "
+            "continuous segment")
 
 
 def segment_ids_from_windows(session_ids, t_start, t_end,
@@ -276,15 +287,18 @@ class MovingBlockResampler:
 
     def __init__(self, x_train: np.ndarray, block_len: int = 4,
                  session_ids=None, segment_ids=None,
-                 assume_single_segment: bool = False):
+                 assume_single_segment: bool = False,
+                 continuity_ids=None):
         self.block_len = _positive_int("block_len", block_len)
         _require_continuity(self.block_len, session_ids, segment_ids,
-                            assume_single_segment)
+                            assume_single_segment, continuity_ids)
         self.x_train = _validate_windows("x_train", x_train)
         self.n = len(self.x_train)
         self.session_ids = session_ids
         self.segment_ids = segment_ids
-        self.keys_ = _segment_keys(self.n, session_ids, segment_ids)
+        self.keys_ = (np.asarray(continuity_ids)
+                      if continuity_ids is not None else
+                      _segment_keys(self.n, session_ids, segment_ids))
         self.valid_starts_ = _valid_block_starts(self.keys_,
                                                  self.block_len)
 

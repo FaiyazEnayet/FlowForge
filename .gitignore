@@ -24,3 +24,10 @@ checkpoints/
 *.ckpt
 *.safetensors
 *.parquet
+*.npy
+*.arrow
+*.feather
+*.pkl
+*.joblib
+depth-private/
+depth-exports/
