@@ -71,6 +71,58 @@ def test_var_reproducible():
     assert np.array_equal(g1, g2)
 
 
+def test_var_generation_applies_lag_blocks_in_fit_order():
+    # Known-truth AR(2): x_t = x_{t-1} - x_{t-2} plus small noise, in
+    # two coordinates. fit() stacks the lag blocks most-recent-first,
+    # so generation must apply them in that order; applying them
+    # oldest-first (the history list order) simulates x_t =
+    # x_{t-2} - x_{t-1} instead, a different process at the default
+    # order of 2.
+    rng = np.random.default_rng(0)
+    n = 300
+    seq = np.zeros((n, 2))
+    seq[0] = (10.0, -6.0)
+    seq[1] = (4.0, 9.0)
+    for t in range(2, n):
+        seq[t] = seq[t - 1] - seq[t - 2] + rng.normal(0, 0.01, 2)
+    x = seq.reshape(n, 1, 2)
+    var = VARBaseline(order=2, ridge=1e-6).fit(x)
+    # the fit recovers the truth, lag block by lag block
+    assert np.allclose(var.coef_[:2], np.eye(2), atol=0.05)
+    assert np.allclose(var.coef_[2:], -np.eye(2), atol=0.05)
+    gen, stats = var.generate(4, x, seed=0)
+    s = stats["source_start_indices"][0]
+    hist = [seq[s], seq[s + 1]]
+    for i in range(4):
+        expected = hist[-1] @ var.coef_[:2] + hist[-2] @ var.coef_[2:]
+        # residual noise is the 0.01 fixture noise, so agreement is
+        # at that scale, not at the scale of the swapped recurrence
+        assert np.allclose(gen[i, 0], expected, atol=0.1), (
+            f"step {i}: generated {gen[i, 0]}, recurrence {expected}")
+        hist.append(expected)
+
+
+@pytest.mark.parametrize("order", [2, 3])
+def test_var_generation_lag_order_exact(order):
+    # Exact companion check at orders 2 and 3: distinct known lag
+    # blocks and zero residual covariance, so every generated window
+    # is the fitted recurrence applied most-recent-first, exactly.
+    rng = np.random.default_rng(1)
+    x = rng.normal(size=(40, 1, 2))
+    var = VARBaseline(order=order, ridge=1.0).fit(x)
+    blocks = [np.diag([0.5 + 0.1 * k, -0.3 - 0.1 * k])
+              for k in range(order)]
+    var.coef_ = np.concatenate(blocks, axis=0)
+    var.resid_cov_ = np.zeros((2, 2))
+    gen, stats = var.generate(2 * order, x, seed=0)
+    s = stats["source_start_indices"][0]
+    hist = [x[s + k, 0] for k in range(order)]
+    for i in range(2 * order):
+        expected = sum(hist[-1 - k] @ blocks[k] for k in range(order))
+        assert np.allclose(gen[i, 0], expected, atol=1e-6)
+        hist.append(expected)
+
+
 # --- Input validation: impossible or non-finite inputs fail fast with a
 # ValueError naming the parameter, instead of hanging or silently
 # degenerating (for example a NaN regime making every distance NaN, so
