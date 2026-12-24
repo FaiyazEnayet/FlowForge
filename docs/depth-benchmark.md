@@ -1,0 +1,146 @@
+# FlowForge Depth benchmark v1: specification
+
+Status: pre-registered Dec 24, 2026, before any depth model is trained.
+Headline metrics and splits are frozen for v1. One correction was
+registered the same day, before any model result existed: the original
+regime conditioning used each target window's own summary, which no
+generator has at generation time. Conditioning is now causal, as
+specified below and recorded in docs/depth-causal-correction.md.
+Changing metrics, splits, or the gate after seeing model results
+would turn the benchmark into a tuning target, so further changes
+require a new version.
+
+## Purpose
+
+Score any generator of BTCUSDT and ETHUSDT limit-order-book dynamics
+against held-out real days, on the structure industry actually checks:
+marginal distributions, temporal dependence, conditional structure,
+and physical validity. The benchmark is code plus protocol. Raw
+recorded data is never redistributed through this repo.
+
+## Data and splits
+
+- Source: Dec 17-24, 2026 depth recording (Binance aggregated depth at
+  100ms plus aggTrades, REST snapshot of 1000 levels per side),
+  validated Dec 24, 2026: 346 sessions, 344 valid complete, 0 invalid,
+  reconstructed top-of-book agreement 1.0 minimum across complete
+  sessions.
+- Frozen day splits by session start UTC date, valid complete sessions
+  only: train Dec 17-20 (180 sessions), validation Dec 21 (48), test
+  Dec 22-23 (96). All Dec 24 sessions are quarantined, including the
+  storm-cut final partial session per asset.
+- Leakage rules: normalization, regime scaling, baseline fitting,
+  and model tuning use train only. Validation is for model selection.
+  Test is touched once per model family for headline numbers. Windows
+  and their history never cross session boundaries, recovery
+  snapshots, event gaps over 5 seconds, or invalid samples. No
+  random-window splits across days. Target-derived statistics appear
+  in scoring only, never as conditioning.
+- Licensing: recorded Binance data is read from a local path only.
+  Publish code, aggregate statistics, and findings. No raw data, and
+  no synthetic data or model weights until a documented licensing
+  review of the applicable Binance terms clears them.
+
+## Known limits, stated plainly
+
+- 100ms aggregated diffs: no order ids, no queue position, no cancel
+  attribution. This is Level-2 depth, not LOBSTER or Level-3 data.
+- Exchange event time only; no receipt clock, so latency is
+  unrecoverable and no latency claim is made.
+- Seven days is one market regime, two assets. Scores describe this
+  population, not crypto markets in general.
+- Fixture numbers are never mixed with real-data numbers. Every table
+  states population, split, seed, and units.
+
+## Representation
+
+The book is reconstructed from snapshot plus diffs and sampled once
+per second. A window is 60 steps. Features per step, in order:
+log mid return (bps), spread (bps), log bid depth top 5, log ask
+depth top 5, imbalance top 5, log bid depth top 20, log ask depth
+top 20, imbalance top 20, log trade count, signed volume ratio,
+log trade volume, log depth update count. Trade aggregates cover the
+second ending at the sample time; the book state includes depth
+events with event time at or before the sample time and none after.
+Windows are non-overlapping and deterministic.
+
+Conditioning is causal. Each 60-second target window carries a regime
+vector summarizing the 60 seconds strictly before it: mean spread,
+mean absolute log mid return, mean log trade count, and mean top-5
+imbalance. The history length matches the target length, so the
+conditioning summary and the generated window describe equal spans
+and neither side of a comparison sees more market time than the
+other. The first window of each session or post-recovery segment has
+no clean history and is excluded, with counts reported. Retrieval
+queries, retrieval candidates, and model inputs all use this same
+causal vector, so every conditional method faces identical
+information. A generator enters the benchmark by emitting windows in
+this representation; the CLI scores an external npz with one array
+per symbol and no code changes.
+
+## Headline metrics (frozen)
+
+All components are lower-better. The headline composite is their mean.
+
+1. Marginal: mean per-feature 1D Wasserstein-1 distance between real
+   and generated windows, normalized by the real feature std.
+2. Temporal: mean absolute autocorrelation error at lags 1, 5, 10
+   seconds for returns, absolute returns, spread, and imbalance.
+3. Conditional: mean of spread-by-volatility-tercile error, imbalance
+   and signed-volume lead-correlation error, and a responsiveness
+   proxy (signed 5s forward return after top-decile signed-volume
+   seconds, threshold from real data). The proxy is a gate, not an
+   impact claim: generated windows carry no agent orders, so true
+   responsiveness is measured only in the simulator phase.
+4. Validity: mean rate of nonpositive spread, out-of-range imbalance,
+   negative depth, and nonfinite values in generated windows.
+
+Secondary diagnostics (per-feature marginals, per-series ACF errors,
+conditional components, validity rates) are reported in the JSON but
+never redefine a headline miss as a win.
+
+## Baselines (frozen set)
+
+- Persistence: hold each target window's first book state, flow zero.
+  Conditioning: first second of the target window. A control, not a
+  causal competitor.
+- Chunk-copy: whole train windows, unconditional, seeded.
+- Causal regime retrieval: exact nearest train window by causal
+  regime vector, same symbol, distance standardized by train regime
+  std, ties to the lowest train index. The conditional control a
+  generator must beat under information parity. A stochastic variant
+  draws uniformly among the eight nearest candidates, seeded.
+- Gaussian VAR(1): linear dynamics on standardized features with
+  Gaussian residuals, fit inside train windows only.
+- Oracle regime chunk-copy (diagnostic only): the retired baseline
+  that matched on each target window's own regime summary. Reported
+  solely to quantify the original conditioning flaw. It never enters
+  the gate and is not an achievable causal baseline.
+
+## Bake-off gate
+
+Two model tracks maximum, small scale, identical splits and tuning
+budget. A track scales only if, on validation, it beats chunk-copy
+and persistence on the headline composite, its conditional and
+temporal components are each no worse than causal regime retrieval,
+and its composite improves on causal regime retrieval by at least
+5 percent relative. The 5 percent figure is a resource decision
+rule registered before model results, not a scientific constant: it
+exists so substantial compute is not spent chasing negligible gains.
+Generation for the gate is paired: each validation window is
+generated conditional on its own causal regime vector, the same
+information retrieval receives. If neither track clears the gate
+inside the bake-off budget, neither scales, and the null is reported
+with the same prominence as a win.
+
+## Running
+
+    python -m flowforge.bench --data-root <extracted-sessions> \
+        --manifest split-manifest.json --split val --jobs 4 \
+        --cache-dir /tmp/depth-cache \
+        --out report.json --md leaderboard.md
+
+Outputs are aggregate scores and counts only. The causal feature
+cache (train-w60-causal.npz, val-w60-causal.npz) is a local
+convenience outside the repo; delete it to force re-extraction.
+Pre-correction caches without causal regime arrays are rejected.

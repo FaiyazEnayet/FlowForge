@@ -1,0 +1,649 @@
+{
+  "benchmark": "flowforge-depth-v1",
+  "protocol": "causal-conditioning correction, docs/depth-causal-correction.md",
+  "history_steps": 60,
+  "regime_features": [
+    "mean_spread_bps",
+    "mean_abs_log_mid_return_bps",
+    "mean_log_trade_count",
+    "mean_imbalance5"
+  ],
+  "excluded_windows_no_clean_history": {
+    "BTCUSDT": 25,
+    "ETHUSDT": 25
+  },
+  "split": "val",
+  "seed": 0,
+  "window_steps": 60,
+  "step_seconds": 1,
+  "features": [
+    "log_mid_return_bps",
+    "spread_bps",
+    "log_bid_depth5",
+    "log_ask_depth5",
+    "imbalance5",
+    "log_bid_depth20",
+    "log_ask_depth20",
+    "imbalance20",
+    "log_trade_count",
+    "signed_volume_ratio",
+    "log_trade_volume",
+    "log_depth_updates"
+  ],
+  "manifest_rule": "split by session start UTC date; only valid complete sessions; train Dec17-20, val Dec21, test Dec22-23; Dec24 partial quarantined",
+  "conditioning": {
+    "persistence": "first second of each target window (control)",
+    "chunk_copy": "unconditional, train windows only",
+    "causal_regime_retrieval": "causal regime vector from the 60 seconds strictly before each target window; candidate keys are causal train history summaries, same symbol, exact nearest neighbor",
+    "causal_regime_retrieval_k8": "same causal conditioning, uniform draw among the eight nearest train candidates, seeded",
+    "oracle_regime_chunk_copy_diagnostic": "DIAGNOSTIC ONLY, retired oracle conditioning on the target window's own regime summary; never part of the gate",
+    "gaussian_var": "unconditional VAR(1), train windows only"
+  },
+  "results": {
+    "BTCUSDT": {
+      "persistence": {
+        "composite": 1.5903810669294423,
+        "marginal": 5.714882220341468,
+        "temporal": 0.45606822633603944,
+        "conditional": 0.190573821040261,
+        "validity": 0.0,
+        "detail": {
+          "marginal_per_feature": {
+            "log_mid_return_bps": 0.4222732420187274,
+            "spread_bps": 0.047851260908339,
+            "log_bid_depth5": 0.040741027356884486,
+            "log_ask_depth5": 0.03511599153376825,
+            "imbalance5": 0.0415706947165329,
+            "log_bid_depth20": 0.046447801479149654,
+            "log_ask_depth20": 0.026186108741931606,
+            "imbalance20": 0.03481641814946502,
+            "log_trade_count": 1.3734916441741432,
+            "signed_volume_ratio": 0.9040331117737997,
+            "log_trade_volume": 0.4234732665105083,
+            "log_depth_updates": 65.18258607673437
+          },
+          "temporal_per_series": {
+            "log_mid_return_bps_lag1": 0.08182750046459608,
+            "log_mid_return_bps_lag5": 0.008104554200051258,
+            "log_mid_return_bps_lag10": 0.009592278465565767,
+            "abs_log_mid_return_bps_lag1": 0.18205878915563964,
+            "abs_log_mid_return_bps_lag5": 0.11356832131387505,
+            "abs_log_mid_return_bps_lag10": 0.10974658838798663,
+            "spread_bps_lag1": 0.9569895589680109,
+            "spread_bps_lag5": 1.000167989503083,
+            "spread_bps_lag10": 1.000185247351005,
+            "imbalance5_lag1": 0.40374574521307127,
+            "imbalance5_lag5": 0.7583166853792667,
+            "imbalance5_lag10": 0.8485154576303221
+          },
+          "conditional_components": {
+            "spread_by_vol_tercile": 0.00016819440876941492,
+            "lead_correlations": 0.25045822170907234,
+            "responsiveness_proxy": 0.3210950470029412
+          },
+          "validity_rates": {
+            "nonpositive_spread_rate": 0.0,
+            "imbalance_out_of_range_rate": 0.0,
+            "negative_depth_rate": 0.0,
+            "nonfinite_rate": 0.0
+          }
+        },
+        "n_real_windows": 1390,
+        "n_gen_windows": 1390
+      },
+      "chunk_copy": {
+        "composite": 0.029154387955949844,
+        "marginal": 0.05563963676891404,
+        "temporal": 0.03023534855044797,
+        "conditional": 0.030742566504437362,
+        "validity": 0.0,
+        "detail": {
+          "marginal_per_feature": {
+            "log_mid_return_bps": 0.0474714994569939,
+            "spread_bps": 0.019108162104609867,
+            "log_bid_depth5": 0.06153563544169602,
+            "log_ask_depth5": 0.08754836844252047,
+            "imbalance5": 0.048471758188314264,
+            "log_bid_depth20": 0.06939665482502214,
+            "log_ask_depth20": 0.05532544238427626,
+            "imbalance20": 0.01687581872416274,
+            "log_trade_count": 0.07158796888309896,
+            "signed_volume_ratio": 0.05175398922825731,
+            "log_trade_volume": 0.024414509238893534,
+            "log_depth_updates": 0.11418583430912299
+          },
+          "temporal_per_series": {
+            "log_mid_return_bps_lag1": 0.022581749383671863,
+            "log_mid_return_bps_lag5": 0.009804898821996307,
+            "log_mid_return_bps_lag10": 0.018714558751146755,
+            "abs_log_mid_return_bps_lag1": 0.09356507188414795,
+            "abs_log_mid_return_bps_lag5": 0.09103569137697605,
+            "abs_log_mid_return_bps_lag10": 0.09379668768358167,
+            "spread_bps_lag1": 0.001453581113135316,
+            "spread_bps_lag5": 0.007852331101501457,
+            "spread_bps_lag10": 0.0002496367792800684,
+            "imbalance5_lag1": 0.00997750907576278,
+            "imbalance5_lag5": 0.005002615232972185,
+            "imbalance5_lag10": 0.008789851401203225
+          },
+          "conditional_components": {
+            "spread_by_vol_tercile": 0.031082249647684915,
+            "lead_correlations": 0.028380883101202067,
+            "responsiveness_proxy": 0.03276456676442511
+          },
+          "validity_rates": {
+            "nonpositive_spread_rate": 0.0,
+            "imbalance_out_of_range_rate": 0.0,
+            "negative_depth_rate": 0.0,
+            "nonfinite_rate": 0.0
+          }
+        },
+        "n_real_windows": 1390,
+        "n_gen_windows": 1390
+      },
+      "causal_regime_retrieval": {
+        "composite": 0.021664109571617667,
+        "marginal": 0.043814047907242755,
+        "temporal": 0.01985682716724188,
+        "conditional": 0.02298556321198604,
+        "validity": 0.0,
+        "detail": {
+          "marginal_per_feature": {
+            "log_mid_return_bps": 0.02256733114128128,
+            "spread_bps": 0.01920333620013706,
+            "log_bid_depth5": 0.062451327509514765,
+            "log_ask_depth5": 0.07172253221481266,
+            "imbalance5": 0.020956573164473163,
+            "log_bid_depth20": 0.07133298922987978,
+            "log_ask_depth20": 0.05050920604424888,
+            "imbalance20": 0.028992778228475753,
+            "log_trade_count": 0.038859272975828967,
+            "signed_volume_ratio": 0.038832435377577613,
+            "log_trade_volume": 0.026430618657292536,
+            "log_depth_updates": 0.07391017414339067
+          },
+          "temporal_per_series": {
+            "log_mid_return_bps_lag1": 0.014516941176636364,
+            "log_mid_return_bps_lag5": 0.004069830445584942,
+            "log_mid_return_bps_lag10": 0.005453707019623243,
+            "abs_log_mid_return_bps_lag1": 0.03786922878171081,
+            "abs_log_mid_return_bps_lag5": 0.037319208270834334,
+            "abs_log_mid_return_bps_lag10": 0.03646305693211983,
+            "spread_bps_lag1": 0.019307232029580214,
+            "spread_bps_lag5": 0.05037681685864072,
+            "spread_bps_lag10": 2.723326904428071e-05,
+            "imbalance5_lag1": 0.01066075550894896,
+            "imbalance5_lag5": 0.009572309193528944,
+            "imbalance5_lag10": 0.012645606520649916
+          },
+          "conditional_components": {
+            "spread_by_vol_tercile": 0.020988369261009433,
+            "lead_correlations": 0.02191657496991094,
+            "responsiveness_proxy": 0.026051745405037744
+          },
+          "validity_rates": {
+            "nonpositive_spread_rate": 0.0,
+            "imbalance_out_of_range_rate": 0.0,
+            "negative_depth_rate": 0.0,
+            "nonfinite_rate": 0.0
+          }
+        },
+        "n_real_windows": 1390,
+        "n_gen_windows": 1390
+      },
+      "causal_regime_retrieval_k8": {
+        "composite": 0.0215482832312168,
+        "marginal": 0.0475144008260451,
+        "temporal": 0.02498758662377597,
+        "conditional": 0.013691145475046127,
+        "validity": 0.0,
+        "detail": {
+          "marginal_per_feature": {
+            "log_mid_return_bps": 0.029717667878251624,
+            "spread_bps": 0.02210618943410522,
+            "log_bid_depth5": 0.06400515497364077,
+            "log_ask_depth5": 0.08001466485964173,
+            "imbalance5": 0.02598566145063552,
+            "log_bid_depth20": 0.06915222559173814,
+            "log_ask_depth20": 0.05388471833700287,
+            "imbalance20": 0.029317173014985154,
+            "log_trade_count": 0.04212013227203658,
+            "signed_volume_ratio": 0.04001349673936924,
+            "log_trade_volume": 0.03625690957439823,
+            "log_depth_updates": 0.07759881578673608
+          },
+          "temporal_per_series": {
+            "log_mid_return_bps_lag1": 0.021898584396220118,
+            "log_mid_return_bps_lag5": 0.0026730460342532366,
+            "log_mid_return_bps_lag10": 0.006337567319516369,
+            "abs_log_mid_return_bps_lag1": 0.05053145920394467,
+            "abs_log_mid_return_bps_lag5": 0.056407473748000383,
+            "abs_log_mid_return_bps_lag10": 0.04509092435399813,
+            "spread_bps_lag1": 0.04295724610903186,
+            "spread_bps_lag5": 0.053501914050543525,
+            "spread_bps_lag10": 4.209102727793611e-05,
+            "imbalance5_lag1": 0.0008916044658383582,
+            "imbalance5_lag5": 0.009370057475971777,
+            "imbalance5_lag10": 0.010149071300715323
+          },
+          "conditional_components": {
+            "spread_by_vol_tercile": 0.01699084456838455,
+            "lead_correlations": 0.022878416667649986,
+            "responsiveness_proxy": 0.0012041751891038463
+          },
+          "validity_rates": {
+            "nonpositive_spread_rate": 0.0,
+            "imbalance_out_of_range_rate": 0.0,
+            "negative_depth_rate": 0.0,
+            "nonfinite_rate": 0.0
+          }
+        },
+        "n_real_windows": 1390,
+        "n_gen_windows": 1390
+      },
+      "oracle_regime_chunk_copy_diagnostic": {
+        "composite": 0.016906307074169527,
+        "marginal": 0.042105592920547684,
+        "temporal": 0.009759262922450171,
+        "conditional": 0.01576037245368025,
+        "validity": 0.0,
+        "detail": {
+          "marginal_per_feature": {
+            "log_mid_return_bps": 0.02431668637631941,
+            "spread_bps": 0.01928417027056287,
+            "log_bid_depth5": 0.06524756875960887,
+            "log_ask_depth5": 0.06618285860273242,
+            "imbalance5": 0.009548880141297393,
+            "log_bid_depth20": 0.06653980341529385,
+            "log_ask_depth20": 0.051883416297746204,
+            "imbalance20": 0.046024192520194414,
+            "log_trade_count": 0.023409330358507886,
+            "signed_volume_ratio": 0.03069114148550841,
+            "log_trade_volume": 0.038149381082680206,
+            "log_depth_updates": 0.06398968573612025
+          },
+          "temporal_per_series": {
+            "log_mid_return_bps_lag1": 0.009727358362763991,
+            "log_mid_return_bps_lag5": 0.005652652489894509,
+            "log_mid_return_bps_lag10": 0.003199871127534835,
+            "abs_log_mid_return_bps_lag1": 0.007082191993419612,
+            "abs_log_mid_return_bps_lag5": 0.023153674094110246,
+            "abs_log_mid_return_bps_lag10": 0.007621644682176659,
+            "spread_bps_lag1": 0.04309841091028913,
+            "spread_bps_lag5": 6.779098667310775e-05,
+            "spread_bps_lag10": 7.397929070224349e-05,
+            "imbalance5_lag1": 0.010862409899972558,
+            "imbalance5_lag5": 0.0013038690274334575,
+            "imbalance5_lag10": 0.005267302204431695
+          },
+          "conditional_components": {
+            "spread_by_vol_tercile": 0.018701187255672224,
+            "lead_correlations": 0.017355186013499627,
+            "responsiveness_proxy": 0.0112247440918689
+          },
+          "validity_rates": {
+            "nonpositive_spread_rate": 0.0,
+            "imbalance_out_of_range_rate": 0.0,
+            "negative_depth_rate": 0.0,
+            "nonfinite_rate": 0.0
+          }
+        },
+        "n_real_windows": 1390,
+        "n_gen_windows": 1390
+      },
+      "gaussian_var": {
+        "composite": 0.19154946835771053,
+        "marginal": 0.4828786808865267,
+        "temporal": 0.06978778164456684,
+        "conditional": 0.01932877301006035,
+        "validity": 0.19420263788968825,
+        "detail": {
+          "marginal_per_feature": {
+            "log_mid_return_bps": 0.5496703255659029,
+            "spread_bps": 2.2540047471249807,
+            "log_bid_depth5": 0.17455886391304576,
+            "log_ask_depth5": 0.2190575501153294,
+            "imbalance5": 0.24776627175875982,
+            "log_bid_depth20": 0.16786312878446877,
+            "log_ask_depth20": 0.14167341882530138,
+            "imbalance20": 0.22206590151466551,
+            "log_trade_count": 0.17974376783507923,
+            "signed_volume_ratio": 0.3517605897709469,
+            "log_trade_volume": 0.5948393180210494,
+            "log_depth_updates": 0.6915402874087907
+          },
+          "temporal_per_series": {
+            "log_mid_return_bps_lag1": 0.014317100492585055,
+            "log_mid_return_bps_lag5": 0.01574604240586872,
+            "log_mid_return_bps_lag10": 0.008065601773741198,
+            "abs_log_mid_return_bps_lag1": 0.18073842139774446,
+            "abs_log_mid_return_bps_lag5": 0.1147350040337568,
+            "abs_log_mid_return_bps_lag10": 0.11041835685158953,
+            "spread_bps_lag1": 0.08309824351489144,
+            "spread_bps_lag5": 0.001391697943397314,
+            "spread_bps_lag10": 0.008401731273886,
+            "imbalance5_lag1": 0.003941660122790291,
+            "imbalance5_lag5": 0.15852368707671272,
+            "imbalance5_lag10": 0.13807583284783856
+          },
+          "conditional_components": {
+            "spread_by_vol_tercile": 0.016308581711354367,
+            "lead_correlations": 0.025925732499797034,
+            "responsiveness_proxy": 0.015752004819029653
+          },
+          "validity_rates": {
+            "nonpositive_spread_rate": 0.44405275779376496,
+            "imbalance_out_of_range_rate": 0.17504796163069544,
+            "negative_depth_rate": 0.15770983213429257,
+            "nonfinite_rate": 0.0
+          }
+        },
+        "n_real_windows": 1390,
+        "n_gen_windows": 1390
+      }
+    },
+    "ETHUSDT": {
+      "persistence": {
+        "composite": 1.1829116666375221,
+        "marginal": 4.027687623566691,
+        "temporal": 0.4747542324450778,
+        "conditional": 0.22920481053831968,
+        "validity": 0.0,
+        "detail": {
+          "marginal_per_feature": {
+            "log_mid_return_bps": 0.41639320903067234,
+            "spread_bps": 0.06250304187262411,
+            "log_bid_depth5": 0.08164365290202556,
+            "log_ask_depth5": 0.03501067103891004,
+            "imbalance5": 0.06443514172335174,
+            "log_bid_depth20": 0.06836686235873139,
+            "log_ask_depth20": 0.04336950477030086,
+            "imbalance20": 0.07154190025810499,
+            "log_trade_count": 0.9990507737128903,
+            "signed_volume_ratio": 0.7927303184001976,
+            "log_trade_volume": 0.6606011456828969,
+            "log_depth_updates": 45.03660526104959
+          },
+          "temporal_per_series": {
+            "log_mid_return_bps_lag1": 0.06874303362890473,
+            "log_mid_return_bps_lag5": 0.0076794552008821355,
+            "log_mid_return_bps_lag10": 0.005179456150265555,
+            "abs_log_mid_return_bps_lag1": 0.20900175049779143,
+            "abs_log_mid_return_bps_lag5": 0.1324176563068075,
+            "abs_log_mid_return_bps_lag10": 0.12283368443201571,
+            "spread_bps_lag1": 0.9513139902792124,
+            "spread_bps_lag5": 0.9966720541899106,
+            "spread_bps_lag10": 0.9946143316365295,
+            "imbalance5_lag1": 0.438745253495177,
+            "imbalance5_lag5": 0.843106071224045,
+            "imbalance5_lag10": 0.9267440522993925
+          },
+          "conditional_components": {
+            "spread_by_vol_tercile": 0.009802659583926628,
+            "lead_correlations": 0.2648067604787066,
+            "responsiveness_proxy": 0.4130050115523259
+          },
+          "validity_rates": {
+            "nonpositive_spread_rate": 0.0,
+            "imbalance_out_of_range_rate": 0.0,
+            "negative_depth_rate": 0.0,
+            "nonfinite_rate": 0.0
+          }
+        },
+        "n_real_windows": 1390,
+        "n_gen_windows": 1390
+      },
+      "chunk_copy": {
+        "composite": 0.08333076840121102,
+        "marginal": 0.27190525741344956,
+        "temporal": 0.03590938334371934,
+        "conditional": 0.025508432847675167,
+        "validity": 0.0,
+        "detail": {
+          "marginal_per_feature": {
+            "log_mid_return_bps": 0.05267889602370695,
+            "spread_bps": 0.14639684911966824,
+            "log_bid_depth5": 0.2596334620123099,
+            "log_ask_depth5": 0.0907592595180698,
+            "imbalance5": 0.09159582673956347,
+            "log_bid_depth20": 0.8576202741631257,
+            "log_ask_depth20": 0.5719039390347449,
+            "imbalance20": 0.8462545039327349,
+            "log_trade_count": 0.0607791363973483,
+            "signed_volume_ratio": 0.014862537963109967,
+            "log_trade_volume": 0.0361100005073523,
+            "log_depth_updates": 0.2342684035496599
+          },
+          "temporal_per_series": {
+            "log_mid_return_bps_lag1": 0.02004482787910051,
+            "log_mid_return_bps_lag5": 0.004032307366634612,
+            "log_mid_return_bps_lag10": 0.0003914251046706193,
+            "abs_log_mid_return_bps_lag1": 0.13114909048698806,
+            "abs_log_mid_return_bps_lag5": 0.08466170318483507,
+            "abs_log_mid_return_bps_lag10": 0.074885456586557,
+            "spread_bps_lag1": 0.00980824149730209,
+            "spread_bps_lag5": 0.03865764060592605,
+            "spread_bps_lag10": 0.020391760329538516,
+            "imbalance5_lag1": 0.02088868910753139,
+            "imbalance5_lag5": 0.023538437173731247,
+            "imbalance5_lag10": 0.002463020801816901
+          },
+          "conditional_components": {
+            "spread_by_vol_tercile": 0.03518460429967887,
+            "lead_correlations": 0.02687410917135632,
+            "responsiveness_proxy": 0.014466585071990301
+          },
+          "validity_rates": {
+            "nonpositive_spread_rate": 0.0,
+            "imbalance_out_of_range_rate": 0.0,
+            "negative_depth_rate": 0.0,
+            "nonfinite_rate": 0.0
+          }
+        },
+        "n_real_windows": 1390,
+        "n_gen_windows": 1390
+      },
+      "causal_regime_retrieval": {
+        "composite": 0.07134250652203282,
+        "marginal": 0.24002798613104562,
+        "temporal": 0.006888825695542691,
+        "conditional": 0.03845321426154298,
+        "validity": 0.0,
+        "detail": {
+          "marginal_per_feature": {
+            "log_mid_return_bps": 0.05204802653294464,
+            "spread_bps": 0.07068279537780835,
+            "log_bid_depth5": 0.27930759212354606,
+            "log_ask_depth5": 0.1133981963939014,
+            "imbalance5": 0.07113309778740287,
+            "log_bid_depth20": 0.8316285541551618,
+            "log_ask_depth20": 0.46989158529784747,
+            "imbalance20": 0.7783328846620036,
+            "log_trade_count": 0.05716617311506818,
+            "signed_volume_ratio": 0.02467916016395984,
+            "log_trade_volume": 0.028580938024761058,
+            "log_depth_updates": 0.10348682993814194
+          },
+          "temporal_per_series": {
+            "log_mid_return_bps_lag1": 0.0018942738143152976,
+            "log_mid_return_bps_lag5": 0.007429569228136945,
+            "log_mid_return_bps_lag10": 0.00031670244527856953,
+            "abs_log_mid_return_bps_lag1": 0.006352332644784797,
+            "abs_log_mid_return_bps_lag5": 4.69588991741654e-06,
+            "abs_log_mid_return_bps_lag10": 0.010507524357269885,
+            "spread_bps_lag1": 0.015017937799077861,
+            "spread_bps_lag5": 0.0016123356467442397,
+            "spread_bps_lag10": 0.0028990870540728337,
+            "imbalance5_lag1": 0.010293368643619738,
+            "imbalance5_lag5": 0.015451077363544452,
+            "imbalance5_lag10": 0.010887003459750258
+          },
+          "conditional_components": {
+            "spread_by_vol_tercile": 0.01732698454146932,
+            "lead_correlations": 0.004154895067148982,
+            "responsiveness_proxy": 0.09387776317601064
+          },
+          "validity_rates": {
+            "nonpositive_spread_rate": 0.0,
+            "imbalance_out_of_range_rate": 0.0,
+            "negative_depth_rate": 0.0,
+            "nonfinite_rate": 0.0
+          }
+        },
+        "n_real_windows": 1390,
+        "n_gen_windows": 1390
+      },
+      "causal_regime_retrieval_k8": {
+        "composite": 0.0788692922924866,
+        "marginal": 0.2405047333461355,
+        "temporal": 0.0450892021070989,
+        "conditional": 0.029883233716711994,
+        "validity": 0.0,
+        "detail": {
+          "marginal_per_feature": {
+            "log_mid_return_bps": 0.06189872350210745,
+            "spread_bps": 0.1162344881173779,
+            "log_bid_depth5": 0.2629579352875826,
+            "log_ask_depth5": 0.13048421243654887,
+            "imbalance5": 0.05451813698394777,
+            "log_bid_depth20": 0.816992751816545,
+            "log_ask_depth20": 0.4438583563745731,
+            "imbalance20": 0.7515901999295167,
+            "log_trade_count": 0.04852258870104051,
+            "signed_volume_ratio": 0.021086204163941424,
+            "log_trade_volume": 0.023977928459735513,
+            "log_depth_updates": 0.15393527438070964
+          },
+          "temporal_per_series": {
+            "log_mid_return_bps_lag1": 0.015805121495967828,
+            "log_mid_return_bps_lag5": 0.023409645657939814,
+            "log_mid_return_bps_lag10": 0.013537086841978511,
+            "abs_log_mid_return_bps_lag1": 0.03516306419538917,
+            "abs_log_mid_return_bps_lag5": 0.0626972941822114,
+            "abs_log_mid_return_bps_lag10": 0.03841383434029365,
+            "spread_bps_lag1": 0.19634831317086124,
+            "spread_bps_lag5": 0.1195127775307963,
+            "spread_bps_lag10": 0.0033337090123287632,
+            "imbalance5_lag1": 0.012446563788328646,
+            "imbalance5_lag5": 0.015844780169122913,
+            "imbalance5_lag10": 0.004558234899968483
+          },
+          "conditional_components": {
+            "spread_by_vol_tercile": 0.03747370735337833,
+            "lead_correlations": 0.03145134636290802,
+            "responsiveness_proxy": 0.02072464743384963
+          },
+          "validity_rates": {
+            "nonpositive_spread_rate": 0.0,
+            "imbalance_out_of_range_rate": 0.0,
+            "negative_depth_rate": 0.0,
+            "nonfinite_rate": 0.0
+          }
+        },
+        "n_real_windows": 1390,
+        "n_gen_windows": 1390
+      },
+      "oracle_regime_chunk_copy_diagnostic": {
+        "composite": 0.06887680497682375,
+        "marginal": 0.22137180543217094,
+        "temporal": 0.013232396819788493,
+        "conditional": 0.04090301765533555,
+        "validity": 0.0,
+        "detail": {
+          "marginal_per_feature": {
+            "log_mid_return_bps": 0.028389652994559162,
+            "spread_bps": 0.07209613332796216,
+            "log_bid_depth5": 0.23966092309002687,
+            "log_ask_depth5": 0.16755187288856355,
+            "imbalance5": 0.058295536584258144,
+            "log_bid_depth20": 0.7733774808804645,
+            "log_ask_depth20": 0.40008547036406267,
+            "imbalance20": 0.7042174939393406,
+            "log_trade_count": 0.01829791221253168,
+            "signed_volume_ratio": 0.03828326750766063,
+            "log_trade_volume": 0.03362739978016386,
+            "log_depth_updates": 0.12257852161645727
+          },
+          "temporal_per_series": {
+            "log_mid_return_bps_lag1": 0.014001700889418198,
+            "log_mid_return_bps_lag5": 0.014106112545798374,
+            "log_mid_return_bps_lag10": 0.0009567173522636628,
+            "abs_log_mid_return_bps_lag1": 0.006479411151042308,
+            "abs_log_mid_return_bps_lag5": 0.011417323300969423,
+            "abs_log_mid_return_bps_lag10": 0.02470213601770342,
+            "spread_bps_lag1": 0.046095187252599534,
+            "spread_bps_lag5": 0.0008595262397880742,
+            "spread_bps_lag10": 0.002670367573043369,
+            "imbalance5_lag1": 0.01972375665897641,
+            "imbalance5_lag5": 0.015982069257231335,
+            "imbalance5_lag10": 0.0017944535986277876
+          },
+          "conditional_components": {
+            "spread_by_vol_tercile": 0.021071249971066176,
+            "lead_correlations": 0.007231224094929882,
+            "responsiveness_proxy": 0.0944065789000106
+          },
+          "validity_rates": {
+            "nonpositive_spread_rate": 0.0,
+            "imbalance_out_of_range_rate": 0.0,
+            "negative_depth_rate": 0.0,
+            "nonfinite_rate": 0.0
+          }
+        },
+        "n_real_windows": 1390,
+        "n_gen_windows": 1390
+      },
+      "gaussian_var": {
+        "composite": 0.19375179694685665,
+        "marginal": 0.6194672192317308,
+        "temporal": 0.07192225578219265,
+        "conditional": 0.037043971766308886,
+        "validity": 0.04657374100719425,
+        "detail": {
+          "marginal_per_feature": {
+            "log_mid_return_bps": 0.6118473100706111,
+            "spread_bps": 1.9178981298800735,
+            "log_bid_depth5": 0.33010759816456303,
+            "log_ask_depth5": 0.2452512959175404,
+            "imbalance5": 0.23716383141941946,
+            "log_bid_depth20": 0.8611578194211926,
+            "log_ask_depth20": 0.5573219971202955,
+            "imbalance20": 0.8699086238617496,
+            "log_trade_count": 0.26866056573700714,
+            "signed_volume_ratio": 0.332308190967581,
+            "log_trade_volume": 0.4519237182306158,
+            "log_depth_updates": 0.7500575499901205
+          },
+          "temporal_per_series": {
+            "log_mid_return_bps_lag1": 0.006617635169744361,
+            "log_mid_return_bps_lag5": 0.013755527145923692,
+            "log_mid_return_bps_lag10": 0.003956713542982673,
+            "abs_log_mid_return_bps_lag1": 0.20811873210169565,
+            "abs_log_mid_return_bps_lag5": 0.13492824413095908,
+            "abs_log_mid_return_bps_lag10": 0.1234866919442526,
+            "spread_bps_lag1": 0.1952543349257073,
+            "spread_bps_lag5": 0.0004877258067391339,
+            "spread_bps_lag10": 0.0023553387830364918,
+            "imbalance5_lag1": 0.010611490889747888,
+            "imbalance5_lag5": 0.09703641601283475,
+            "imbalance5_lag10": 0.06645821893268813
+          },
+          "conditional_components": {
+            "spread_by_vol_tercile": 0.02152162562340053,
+            "lead_correlations": 0.03262760680079847,
+            "responsiveness_proxy": 0.056982682874727665
+          },
+          "validity_rates": {
+            "nonpositive_spread_rate": 0.02997601918465228,
+            "imbalance_out_of_range_rate": 0.1487410071942446,
+            "negative_depth_rate": 0.007577937649880096,
+            "nonfinite_rate": 0.0
+          }
+        },
+        "n_real_windows": 1390,
+        "n_gen_windows": 1390
+      }
+    }
+  },
+  "runtime_seconds": 447.71
+}

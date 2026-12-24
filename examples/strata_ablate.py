@@ -70,7 +70,8 @@ import torch
 REPO_ROOT = os.path.join(os.path.dirname(__file__), "..")
 sys.path.insert(0, os.path.abspath(REPO_ROOT))
 
-from flowforge.baselines import RegimeMatchedChunkCopyBaseline  # noqa: E402
+from flowforge.baselines import (  # noqa: E402
+    RegimeMatchedChunkCopyBaseline, segment_ids_from_windows)
 from flowforge.data import load_dataset  # noqa: E402
 from flowforge.evaluate import full_report  # noqa: E402
 from flowforge.models import BookDDPM, train_ddpm  # noqa: E402
@@ -291,7 +292,11 @@ def main() -> None:
               f"mean W1 {arms[name]['mean_w1']:.3f}", flush=True)
 
     # Arm D: regime-matched chunk-copy reference (no training).
-    cc = RegimeMatchedChunkCopyBaseline(ds.train.x, ds.train.regime)
+    seg_train = segment_ids_from_windows(
+        ds.train.session_ids, ds.train.t_start, ds.train.t_end)
+    cc = RegimeMatchedChunkCopyBaseline(
+        ds.train.x, ds.train.regime,
+        session_ids=ds.train.session_ids, segment_ids=seg_train)
     gen_test_cc, _ = cc.generate(len(idx_test), ds.test.regime[idx_test],
                                  seed=args.seed)
     gen_val_cc, _ = cc.generate(len(idx_val), ds.val.regime[idx_val],
