@@ -404,7 +404,12 @@ class VARBaseline:
                 for _ in range(p * 2):  # generate a few steps per start
                     if len(out) >= n:
                         break
-                    z = np.concatenate(hist[-p:])
+                    # fit() stacks lag blocks most-recent-first
+                    # (X[t-1], X[t-2], ...), so generation must
+                    # present the history in that same order, not
+                    # oldest-first as the list holds it
+                    z = np.concatenate(
+                        [hist[-1 - k] for k in range(p)])
                     nxt = z @ self.coef_ + chol @ rng.normal(size=d)
                     out.append(nxt.reshape(L, F))
                     hist.append(nxt)
