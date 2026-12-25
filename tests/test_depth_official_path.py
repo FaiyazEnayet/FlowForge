@@ -1395,6 +1395,7 @@ def test_authoritative_constant_drift_rejected(monkeypatch):
         (campaign_mod, "CAMPAIGN_SCHEMA", "other"),
         (campaign_mod, "RESUME_MUTABLE_KEYS", ()),
         (data_mod, "WINDOW", 61),
+        (data_mod, "N_FEATURES", 13),
         (data_mod, "HISTORY", 61),
         (data_mod, "FEATURE_NAMES", data_mod.FEATURE_NAMES[::-1]),
         (data_mod, "FLOW_FEATURES", ()),

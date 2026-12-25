@@ -243,6 +243,7 @@ def registered_protocol():
         "window": data_mod.WINDOW,
         "history": data_mod.HISTORY,
         "features": list(data_mod.FEATURE_NAMES),
+        "n_features": data_mod.N_FEATURES,
         "flow_features": list(data_mod.FLOW_FEATURES),
         "regimes": list(data_mod.REGIME_NAMES),
         "max_event_gap_ms": data_mod.MAX_EVENT_GAP_MS,
