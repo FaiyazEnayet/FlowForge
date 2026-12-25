@@ -14,6 +14,8 @@
   <a href="#run-locally"><img src="https://img.shields.io/badge/Run-Locally-111f32?style=for-the-badge&labelColor=0c1727" alt="Run Locally"></a>
 </p>
 
+**In plain English:** FlowForge's goal is to generate realistic synthetic order-book minutes from limited real recordings, so simulations can be tested without needing unlimited real data.
+
 FlowForge generates short market-state sequences from recorded BTCUSDT data and tests how closely a model can reproduce observed market behavior. The result is synthetic data evaluated on the behavior it captures, with distributional and temporal checks that go well beyond a plausible price trace.
 
 
