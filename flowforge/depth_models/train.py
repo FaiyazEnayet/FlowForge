@@ -29,38 +29,17 @@ import uuid
 import numpy as np
 import torch
 
-from ..bench.campaign import (
-    EXPERIMENT_CONFIG_KEYS, GENERATED_SIDECAR_SCHEMA,
-    SELECTION_SCHEMA, array_fingerprint,
-    campaign_hash, campaign_problems, experiment_config_hash,
-    export_receipt_digest, export_receipt_key,
-    export_receipt_problems, is_genuine_int, load_campaign,
-    load_export_receipts, make_export_receipt,
-    registered_experiment, selection_digest)
-from ..bench.data import (EXTRACTION_REVISION, array_digest,
-                          canonical_json_sha256, ordered_ids_hash)
-from ..bench.metrics import METRIC_REVISION, projection_report, \
-    score_windows
-from ..bench.strict_json import dumps_strict, loads_strict
-from .data import (SYMBOLS, Normalizer, WindowBatcher, fixture_windows,
-                   load_train_val, normalizer_fingerprint,
-                   physical_projection, split_ancestry, split_fingerprint,
-                   split_regimes,
-                   split_windows)
-from .models import build_model
+from ..bench import campaign as campaign_mod
+from ..bench import data as bench_data_mod
+from ..bench import metrics as metrics_mod
+from ..bench import strict_json as strict_json_mod
+from . import data as depth_data_mod
+from . import models as models_mod
 
-DEFAULTS = {
-    "batch_size": 64,
-    "lr": 2e-4,
-    "max_steps": 8000,
-    "max_minutes": 300.0,
-    "eval_every": 1000,
-    "eval_windows": 0,  # 0 means all validation windows
-    "patience": 4,
-    "checkpoint_minutes": 15.0,
-    "seed": 0,
-    "gen_steps": 20,
-}
+# External alias only; internal code reads the authoritative
+# campaign mapping through campaign_mod so rebinding
+# this name cannot drift the registered defaults.
+DEFAULTS = campaign_mod.DEFAULT_EXPERIMENT_CONFIG
 
 
 def set_seed(seed):
@@ -88,13 +67,13 @@ def prune_checkpoints(out_dir, keep=2):
 def heartbeat(out_dir, record):
     record = {"time": time.strftime("%Y-%m-%dT%H:%M:%S"), **record}
     with open(os.path.join(out_dir, "heartbeat.jsonl"), "a") as fh:
-        fh.write(dumps_strict(record) + "\n")
-    print(dumps_strict(record), flush=True)
+        fh.write(strict_json_mod.dumps_strict(record) + "\n")
+    print(strict_json_mod.dumps_strict(record), flush=True)
 
 
 @torch.no_grad()
 def generate_windows(model, batcher, normalizer, n_per_symbol, seed,
-                     device, gen_steps=20, regimes_by_symbol=None,
+                     device, gen_steps=None, regimes_by_symbol=None,
                      return_raw=False):
     """Raw-unit generated windows per symbol.
 
@@ -104,6 +83,8 @@ def generate_windows(model, batcher, normalizer, n_per_symbol, seed,
     are requested than regimes available. Without it, regimes are
     sampled from train causal regimes.
     """
+    if gen_steps is None:
+        gen_steps = campaign_mod.DEFAULT_EXPERIMENT_CONFIG["gen_steps"]
     model.eval()
     out = {}
     for sid, symbol in enumerate(batcher.symbols):
@@ -132,8 +113,8 @@ def generate_windows(model, batcher, normalizer, n_per_symbol, seed,
                 z = model.generate(s, r, generator=gen)
             chunks.append(z.float().cpu().numpy())
         raw = normalizer.inverse(np.concatenate(chunks))
-        out[symbol] = (raw, physical_projection(raw)) if return_raw \
-            else physical_projection(raw)
+        out[symbol] = (raw, depth_data_mod.physical_projection(raw)) if return_raw \
+            else depth_data_mod.physical_projection(raw)
     model.train()
     return out
 
@@ -145,8 +126,8 @@ def evaluate(model, batcher, normalizer, val_split, cfg, device):
     symbol. A positive cap applies per symbol (min(cap, available)
     each); symbols are never truncated to the smaller population.
     """
-    val_windows = split_windows(val_split)
-    val_regimes = split_regimes(val_split)
+    val_windows = depth_data_mod.split_windows(val_split)
+    val_regimes = depth_data_mod.split_regimes(val_split)
     requested = cfg.get("eval_windows") or 0
     counts = {symbol: (len(windows) if not requested
                        else min(requested, len(windows)))
@@ -156,7 +137,7 @@ def evaluate(model, batcher, normalizer, val_split, cfg, device):
         device=device, gen_steps=cfg["gen_steps"],
         regimes_by_symbol={s: r[:counts[s]]
                            for s, r in val_regimes.items()})
-    scores = {symbol: score_windows(val_windows[symbol][:counts[symbol]],
+    scores = {symbol: metrics_mod.score_windows(val_windows[symbol][:counts[symbol]],
                                     gen[symbol])
               for symbol in val_windows}
     composite = float(np.mean([s["composite"] for s in scores.values()]))
@@ -168,10 +149,10 @@ def evaluation_eligible(scores):
     every registered asset is explicitly estimable with finite
     components. An inestimable lower composite never wins."""
     reasons = []
-    if sorted(scores) != sorted(SYMBOLS):
+    if sorted(scores) != sorted(campaign_mod.REQUIRED_SYMBOLS):
         reasons.append(
             f"evaluation symbols {sorted(scores)} are not exactly "
-            f"the registered {list(SYMBOLS)}; empty, partial, or "
+            f"the registered {list(campaign_mod.REQUIRED_SYMBOLS)}; empty, partial, or "
             "extra-asset evaluations can never become best")
     for symbol, score in sorted(scores.items()):
         if score.get("estimable") is not True:
@@ -186,15 +167,6 @@ def evaluation_eligible(scores):
                     or not np.isfinite(value):
                 reasons.append(f"{symbol} {key} is not finite")
     return not reasons, reasons
-
-
-# Config keys a resume may change as an explicit budget or
-# schedule extension. Changing any of them creates a new
-# experiment ID under the same lineage; the relationship is
-# recorded in the registry, checkpoint, and summary. Every other
-# key is lineage-defining and must match exactly.
-RESUME_MUTABLE_KEYS = ("max_steps", "max_minutes", "patience",
-                       "eval_every", "checkpoint_minutes")
 
 
 def source_snapshot_sha256():
@@ -226,22 +198,22 @@ def lineage_id(cfg, train_split, val_split, model_config, device):
     included in experiment_id, so an 8k, 20k, and 40k run share a
     lineage but never an experiment identity.
     """
-    input_mode, manifest_sha = split_ancestry(train_split, val_split)
-    return canonical_json_sha256({
+    input_mode, manifest_sha = depth_data_mod.split_ancestry(train_split, val_split)
+    return bench_data_mod.canonical_json_sha256({
         "input_mode": input_mode,
         "training_manifest_sha256": manifest_sha,
         "training_seed": cfg["seed"],
         "arch": cfg["arch"],
-        "config": {k: cfg.get(k) for k in sorted(DEFAULTS)
-                   if k not in RESUME_MUTABLE_KEYS},
+        "config": {k: cfg.get(k) for k in sorted(campaign_mod.DEFAULT_EXPERIMENT_CONFIG)
+                   if k not in campaign_mod.RESUME_MUTABLE_KEYS},
         "grad_checkpointing": bool(cfg.get("grad_checkpointing",
                                            False)),
         "precision": _precision_label(device),
         "model_config": model_config,
-        "train_fingerprint": split_fingerprint(train_split),
-        "val_fingerprint": split_fingerprint(val_split),
-        "metric_revision": METRIC_REVISION,
-        "extraction_revision": EXTRACTION_REVISION,
+        "train_fingerprint": depth_data_mod.split_fingerprint(train_split),
+        "val_fingerprint": depth_data_mod.split_fingerprint(val_split),
+        "metric_revision": metrics_mod.METRIC_REVISION,
+        "extraction_revision": bench_data_mod.EXTRACTION_REVISION,
         "source_snapshot_sha256": source_snapshot_sha256(),
     })[:16]
 
@@ -249,10 +221,10 @@ def lineage_id(cfg, train_split, val_split, model_config, device):
 def experiment_id(cfg, train_split, val_split, model_config,
                   device="cpu"):
     """Full registered experiment identity, budget included."""
-    return canonical_json_sha256({
+    return bench_data_mod.canonical_json_sha256({
         "lineage_id": lineage_id(cfg, train_split, val_split,
                                  model_config, device),
-        "config": {k: cfg.get(k) for k in sorted(DEFAULTS)},
+        "config": {k: cfg.get(k) for k in sorted(campaign_mod.DEFAULT_EXPERIMENT_CONFIG)},
         "grad_checkpointing": bool(cfg.get("grad_checkpointing",
                                            False)),
     })[:16]
@@ -261,7 +233,7 @@ def experiment_id(cfg, train_split, val_split, model_config,
 def _registry(out_dir, record):
     record = {"time": time.strftime("%Y-%m-%dT%H:%M:%S"), **record}
     with open(os.path.join(out_dir, "registry.jsonl"), "a") as fh:
-        fh.write(dumps_strict(record) + "\n")
+        fh.write(strict_json_mod.dumps_strict(record) + "\n")
 
 
 def _rng_state(batcher):
@@ -296,7 +268,6 @@ def _restore_rng(state, batcher):
             [_cpu_byte_tensor(s) for s in state["torch_cuda"]])
 
 
-
 def _split_array_fingerprint(split_data, split_name, manifest_sha):
     """Campaign array fingerprint from loaded split entries.
 
@@ -315,8 +286,8 @@ def _split_array_fingerprint(split_data, split_name, manifest_sha):
                 "ids; campaign admission recomputes the ordered "
                 "id hash from the ids themselves and never "
                 "trusts a stored hash")
-        ids_hash[symbol] = ordered_ids_hash(entry["window_ids"])
-        conditioning_hash[symbol] = array_digest(entry["regimes"])
+        ids_hash[symbol] = bench_data_mod.ordered_ids_hash(entry["window_ids"])
+        conditioning_hash[symbol] = bench_data_mod.array_digest(entry["regimes"])
         for field, recomputed in (
                 ("ordered_window_ids_hash", ids_hash[symbol]),
                 ("conditioning_hash", conditioning_hash[symbol])):
@@ -331,18 +302,18 @@ def _split_array_fingerprint(split_data, split_name, manifest_sha):
     identity = {
         "manifest_sha256": manifest_sha,
         "split": split_name,
-        "extraction_revision": EXTRACTION_REVISION,
+        "extraction_revision": bench_data_mod.EXTRACTION_REVISION,
         "symbols": sorted(split_data),
         "ordered_window_ids_hash": ids_hash,
         "conditioning_hash": conditioning_hash,
         "target_array_hash": {
-            s: array_digest(e["windows"])
+            s: bench_data_mod.array_digest(e["windows"])
             for s, e in split_data.items()},
         "windows_per_symbol": {
             s: int(len(e["windows"]))
             for s, e in split_data.items()},
     }
-    return array_fingerprint(identity)
+    return campaign_mod.array_fingerprint(identity)
 
 
 def _campaign_admission(campaign, cfg, model_config, input_mode,
@@ -354,12 +325,12 @@ def _campaign_admission(campaign, cfg, model_config, input_mode,
     binds the loaded caches to the campaign fingerprints, the
     same admission preflight and scoring derive from.
     """
-    config_hash = experiment_config_hash(
+    config_hash = campaign_mod.experiment_config_hash(
         cfg["arch"], cfg, model_config,
         cfg.get("grad_checkpointing", False))
     if campaign is None:
         return None, config_hash
-    problems = campaign_problems(campaign)
+    problems = campaign_mod.campaign_problems(campaign)
     if problems:
         raise ValueError("campaign manifest rejected: "
                          + "; ".join(problems))
@@ -370,7 +341,7 @@ def _campaign_admission(campaign, cfg, model_config, input_mode,
     if manifest_sha != campaign["split_manifest_sha256"]:
         raise ValueError("training manifest does not match the "
                          "approved campaign")
-    registered = registered_experiment(
+    registered = campaign_mod.registered_experiment(
         campaign, cfg["arch"], cfg["seed"])
     if registered is None:
         raise ValueError(
@@ -391,7 +362,7 @@ def _campaign_admission(campaign, cfg, model_config, input_mode,
             != campaign["val_array_fingerprint"]:
         raise ValueError("validation cache fingerprint does not "
                          "match the approved campaign")
-    return campaign_hash(campaign), config_hash
+    return campaign_mod.campaign_hash(campaign), config_hash
 
 
 def build_selection_artifact(run_dir):
@@ -406,7 +377,7 @@ def build_selection_artifact(run_dir):
     summary_path = os.path.join(run_dir, "summary.json")
     registry_path = os.path.join(run_dir, "registry.jsonl")
     with open(summary_path) as fh:
-        summary = loads_strict(fh.read())
+        summary = strict_json_mod.loads_strict(fh.read())
     if summary.get("status") != "completed" \
             or summary.get("best_step") is None:
         raise ValueError(
@@ -415,7 +386,7 @@ def build_selection_artifact(run_dir):
     terminal = None
     with open(registry_path) as fh:
         for line in fh:
-            record = loads_strict(line)
+            record = strict_json_mod.loads_strict(line)
             if record.get("event") in ("completed",
                                        "no_eligible_checkpoint"):
                 terminal = record
@@ -440,7 +411,7 @@ def build_selection_artifact(run_dir):
         raise ValueError(
             "best.pt file hash does not match the run summary")
     selection = {
-        "schema": SELECTION_SCHEMA,
+        "schema": campaign_mod.SELECTION_SCHEMA,
         "experiment_id": summary.get("selected_experiment_id")
         or summary["experiment_id"],
         "attempt_id": summary.get("selected_attempt_id")
@@ -465,17 +436,17 @@ def build_selection_artifact(run_dir):
 
 def train(cfg, train_split, val_split, out_dir, resume=None,
           device=None, model_overrides=None, campaign=None):
-    if cfg.get("arch") not in ("flow", "transformer"):
+    if cfg.get("arch") not in campaign_mod.CANDIDATE_ARCHS:
         raise ValueError(f"unknown arch {cfg.get('arch')!r}")
-    if not is_genuine_int(cfg.get("seed")):
+    if not campaign_mod.is_genuine_int(cfg.get("seed")):
         raise ValueError("training seed must be a genuine "
                          "integer, never a boolean or float")
     for key in ("batch_size", "max_steps", "eval_every",
                 "patience", "gen_steps"):
-        if not is_genuine_int(cfg.get(key)) or cfg[key] <= 0:
+        if not campaign_mod.is_genuine_int(cfg.get(key)) or cfg[key] <= 0:
             raise ValueError(f"config {key} must be a positive "
                              "genuine integer")
-    if not is_genuine_int(cfg.get("eval_windows")) \
+    if not campaign_mod.is_genuine_int(cfg.get("eval_windows")) \
             or cfg["eval_windows"] < 0:
         raise ValueError("config eval_windows must be a "
                          "non-negative genuine integer")
@@ -490,25 +461,25 @@ def train(cfg, train_split, val_split, out_dir, resume=None,
     parent_experiment_id = None
     set_seed(cfg["seed"])
     device = device or ("cuda" if torch.cuda.is_available() else "cpu")
-    normalizer = Normalizer.fit(train_split)
-    batcher = WindowBatcher(train_split, normalizer, seed=cfg["seed"])
-    model = build_model(cfg["arch"],
+    normalizer = depth_data_mod.Normalizer.fit(train_split)
+    batcher = depth_data_mod.WindowBatcher(train_split, normalizer, seed=cfg["seed"])
+    model = models_mod.build_model(cfg["arch"],
                         grad_checkpointing=cfg.get("grad_checkpointing",
                                                    False),
                         **(model_overrides or {})).to(device)
     opt = torch.optim.AdamW(model.parameters(), lr=cfg["lr"],
                             weight_decay=1e-4)
     scaler = torch.amp.GradScaler("cuda", enabled=device == "cuda")
-    input_mode, training_manifest_sha = split_ancestry(
+    input_mode, training_manifest_sha = depth_data_mod.split_ancestry(
         train_split, val_split)
     lin_id = lineage_id(cfg, train_split, val_split,
                         model.config(), device)
     exp_id = experiment_id(cfg, train_split, val_split,
                            model.config(), device)
     data_fingerprint = {
-        "train": split_fingerprint(train_split),
-        "val": split_fingerprint(val_split),
-        "normalizer": normalizer_fingerprint(normalizer),
+        "train": depth_data_mod.split_fingerprint(train_split),
+        "val": depth_data_mod.split_fingerprint(val_split),
+        "normalizer": depth_data_mod.normalizer_fingerprint(normalizer),
     }
     approved_campaign_hash, config_hash = _campaign_admission(
         campaign, cfg, model.config(), input_mode,
@@ -544,10 +515,10 @@ def train(cfg, train_split, val_split, out_dir, resume=None,
                 "(architecture, data, seed, precision, source, or "
                 "lineage hyperparameters changed)")
         if blob["experiment_id"] != exp_id:
-            changed = [k for k in RESUME_MUTABLE_KEYS
+            changed = [k for k in campaign_mod.RESUME_MUTABLE_KEYS
                        if blob["config"].get(k) != cfg.get(k)]
-            other = [k for k in DEFAULTS
-                     if k not in RESUME_MUTABLE_KEYS
+            other = [k for k in campaign_mod.DEFAULT_EXPERIMENT_CONFIG
+                     if k not in campaign_mod.RESUME_MUTABLE_KEYS
                      and blob["config"].get(k) != cfg.get(k)]
             if other or not changed:
                 raise ValueError(
@@ -660,7 +631,7 @@ def train(cfg, train_split, val_split, out_dir, resume=None,
                         "campaign_hash": approved_campaign_hash,
                         "config_hash": config_hash,
                         "device": device, "params": n_params,
-                        "config": {k: cfg[k] for k in DEFAULTS
+                        "config": {k: cfg[k] for k in campaign_mod.DEFAULT_EXPERIMENT_CONFIG
                                    if k in cfg},
                         "data_fingerprint": data_fingerprint})
     heartbeat(out_dir, {"event": "start", "arch": cfg["arch"],
@@ -668,7 +639,7 @@ def train(cfg, train_split, val_split, out_dir, resume=None,
                         "train_windows": len(batcher),
                         "experiment_id": exp_id, "lineage_id": lin_id,
                         "attempt_id": attempt_id,
-                        "config": {k: cfg[k] for k in DEFAULTS
+                        "config": {k: cfg[k] for k in campaign_mod.DEFAULT_EXPERIMENT_CONFIG
                                    if k in cfg}})
 
     started = time.time()
@@ -818,9 +789,9 @@ def train(cfg, train_split, val_split, out_dir, resume=None,
                "source_snapshot_sha256": source_snapshot_sha256(),
                "data_fingerprint": data_fingerprint,
                "elapsed_minutes": round(elapsed() / 60, 2),
-               "config": {k: cfg[k] for k in DEFAULTS if k in cfg}}
+               "config": {k: cfg[k] for k in campaign_mod.DEFAULT_EXPERIMENT_CONFIG if k in cfg}}
     with open(summary_path, "w") as fh:
-        fh.write(dumps_strict(summary, indent=2) + "\n")
+        fh.write(strict_json_mod.dumps_strict(summary, indent=2) + "\n")
     _registry(out_dir, {"event": status,
                         "experiment_id": exp_id,
                         "lineage_id": lin_id,
@@ -836,15 +807,15 @@ def train(cfg, train_split, val_split, out_dir, resume=None,
         selection = build_selection_artifact(out_dir)
         with open(os.path.join(out_dir, "selection.json"),
                   "w") as fh:
-            fh.write(dumps_strict(selection, indent=2) + "\n")
-        summary["selection_digest"] = selection_digest(selection)
+            fh.write(strict_json_mod.dumps_strict(selection, indent=2) + "\n")
+        summary["selection_digest"] = campaign_mod.selection_digest(selection)
     heartbeat(out_dir, {"event": "done", **summary})
     return summary
 
 
 def export_npz(checkpoint, out_path, n_per_symbol=None, seed=0,
                device=None, cache_dir=None, data_root=None,
-               manifest_path=None, fixture=False, regime_source="val",
+               manifest_path=None, fixture=False, regime_source=None,
                exploratory=False, fixture_n=64, fixture_seed=None,
                campaign=None):
     """Generate benchmark windows plus a provenance sidecar.
@@ -870,9 +841,12 @@ def export_npz(checkpoint, out_path, n_per_symbol=None, seed=0,
     and conditioning source is refused: the first retained
     receipt is authoritative.
     """
-    if regime_source not in ("val", "train"):
+    regime_source = (campaign_mod.EXPECTED_SPLIT
+                     if regime_source is None else regime_source)
+    if regime_source not in (campaign_mod.EXPECTED_SPLIT,
+                             campaign_mod.TRAIN_SPLIT):
         raise ValueError(f"unknown regime_source {regime_source!r}")
-    if not is_genuine_int(seed):
+    if not campaign_mod.is_genuine_int(seed):
         raise ValueError("sampling seed must be a genuine "
                          "integer, never a boolean or float")
     device = device or ("cuda" if torch.cuda.is_available() else "cpu")
@@ -889,11 +863,11 @@ def export_npz(checkpoint, out_path, n_per_symbol=None, seed=0,
     cfg = blob["config"]
     selection = None
     if campaign is not None:
-        problems = campaign_problems(campaign)
+        problems = campaign_mod.campaign_problems(campaign)
         if problems:
             raise ValueError("campaign manifest rejected: "
                              + "; ".join(problems))
-        if blob.get("campaign_hash") != campaign_hash(campaign):
+        if blob.get("campaign_hash") != campaign_mod.campaign_hash(campaign):
             raise ValueError(
                 "export rejected: checkpoint was not produced "
                 "under the approved campaign")
@@ -901,7 +875,7 @@ def export_npz(checkpoint, out_path, n_per_symbol=None, seed=0,
             raise ValueError(
                 "export rejected: sampling seed is not the "
                 "campaign sampling seed")
-        registered = registered_experiment(
+        registered = campaign_mod.registered_experiment(
             campaign, cfg["arch"], blob["training_seed"])
         if registered is None or blob.get("config_hash") \
                 != registered["config_hash"]:
@@ -912,7 +886,7 @@ def export_npz(checkpoint, out_path, n_per_symbol=None, seed=0,
         # stored hash, must match the registered experiment:
         # editing gen_steps or any frozen key inside the
         # checkpoint cannot ride on an unchanged config_hash.
-        drifted = [key for key in EXPERIMENT_CONFIG_KEYS
+        drifted = [key for key in campaign_mod.EXPERIMENT_CONFIG_KEYS
                    if cfg.get(key) != registered["config"][key]]
         if drifted or blob["model_config"] \
                 != registered["model_config"] \
@@ -943,7 +917,7 @@ def export_npz(checkpoint, out_path, n_per_symbol=None, seed=0,
                 "summary beside it; registered selection cannot "
                 "be established")
         with open(summary_path) as fh:
-            summary = loads_strict(fh.read())
+            summary = strict_json_mod.loads_strict(fh.read())
         with open(checkpoint, "rb") as fh:
             actual_sha = hashlib.sha256(fh.read()).hexdigest()
         selected_experiment = summary.get(
@@ -970,26 +944,26 @@ def export_npz(checkpoint, out_path, n_per_symbol=None, seed=0,
                 "the checkpoint; registered selection cannot "
                 "be established from the sidecar alone")
         with open(recorded_path) as fh:
-            recorded = loads_strict(fh.read())
+            recorded = strict_json_mod.loads_strict(fh.read())
         if recorded != selection:
             raise ValueError(
                 "export rejected: recorded selection artifact "
                 "does not match the summary and registry")
     if fixture:
-        train_split, val_split = fixture_windows(
+        train_split, val_split = depth_data_mod.fixture_windows(
             n=fixture_n,
             seed=cfg["seed"] if fixture_seed is None else fixture_seed)
     else:
-        train_split, val_split = load_train_val(
+        train_split, val_split = depth_data_mod.load_train_val(
             cache_dir=cache_dir, data_root=data_root,
             manifest_path=manifest_path, exploratory=exploratory)
-    export_input_mode, export_manifest_sha = split_ancestry(
+    export_input_mode, export_manifest_sha = depth_data_mod.split_ancestry(
         train_split, val_split)
     supplied = {
-        "train": split_fingerprint(train_split),
-        "val": split_fingerprint(val_split),
-        "normalizer": normalizer_fingerprint(
-            Normalizer.fit(train_split)),
+        "train": depth_data_mod.split_fingerprint(train_split),
+        "val": depth_data_mod.split_fingerprint(val_split),
+        "normalizer": depth_data_mod.normalizer_fingerprint(
+            depth_data_mod.Normalizer.fit(train_split)),
     }
     saved = blob["data_fingerprint"]
     mismatched = [k for k in supplied if saved.get(k) != supplied[k]]
@@ -998,35 +972,36 @@ def export_npz(checkpoint, out_path, n_per_symbol=None, seed=0,
             "export rejected: checkpoint data fingerprint mismatch "
             f"on {mismatched}; the checkpoint was not trained on "
             "the supplied data and cannot take its provenance")
-    normalizer = Normalizer.from_dict(blob["normalizer"])
-    if normalizer_fingerprint(normalizer) != supplied["normalizer"]:
+    normalizer = depth_data_mod.Normalizer.from_dict(blob["normalizer"])
+    if depth_data_mod.normalizer_fingerprint(normalizer) != supplied["normalizer"]:
         raise ValueError(
             "export rejected: checkpoint normalizer does not match "
             "the supplied training data")
-    batcher = WindowBatcher(train_split, normalizer, seed=cfg["seed"])
+    batcher = depth_data_mod.WindowBatcher(train_split, normalizer, seed=cfg["seed"])
     overrides = {k: v for k, v in blob["model_config"].items()
                  if k != "arch"}
-    model = build_model(cfg["arch"], **overrides).to(device)
+    model = models_mod.build_model(cfg["arch"], **overrides).to(device)
     model.load_state_dict(blob["model"])
     if n_per_symbol is None:
-        counts = {s: len(val_split[s]["windows"]) for s in SYMBOLS
+        counts = {s: len(val_split[s]["windows"]) for s in campaign_mod.REQUIRED_SYMBOLS
                   if s in val_split}
     elif isinstance(n_per_symbol, dict):
-        if set(n_per_symbol) != set(SYMBOLS):
+        if set(n_per_symbol) != set(campaign_mod.REQUIRED_SYMBOLS):
             raise ValueError(
                 "n_per_symbol must cover exactly the registered "
                 "symbols")
         counts = dict(n_per_symbol)
     else:
-        counts = {s: int(n_per_symbol) for s in SYMBOLS
+        counts = {s: int(n_per_symbol) for s in campaign_mod.REQUIRED_SYMBOLS
                   if s in val_split}
-    regimes = split_regimes(val_split) if regime_source == "val" else None
+    regimes = (depth_data_mod.split_regimes(val_split)
+               if regime_source == campaign_mod.EXPECTED_SPLIT else None)
     gen_pairs = generate_windows(
         model, batcher, normalizer, counts, seed=seed,
-        device=device, gen_steps=cfg.get("gen_steps", 20),
+        device=device, gen_steps=cfg["gen_steps"],
         regimes_by_symbol=regimes, return_raw=True)
     stored = {s: gen_pairs[s][1].astype(np.float32)
-              for s in SYMBOLS if s in gen_pairs}
+              for s in campaign_mod.REQUIRED_SYMBOLS if s in gen_pairs}
     with open(checkpoint, "rb") as fh:
         checkpoint_hash = hashlib.sha256(fh.read()).hexdigest()
     manifest_sha = None
@@ -1042,9 +1017,9 @@ def export_npz(checkpoint, out_path, n_per_symbol=None, seed=0,
                     f"export rejected: {symbol} validation entry "
                     "carries no window ids; identity is "
                     "recomputed from the ids themselves")
-            ids_hash[symbol] = ordered_ids_hash(
+            ids_hash[symbol] = bench_data_mod.ordered_ids_hash(
                 entry["window_ids"])
-            conditioning_hash[symbol] = array_digest(
+            conditioning_hash[symbol] = bench_data_mod.array_digest(
                 entry["regimes"])
             for field, recomputed in (
                     ("ordered_window_ids_hash", ids_hash[symbol]),
@@ -1061,10 +1036,10 @@ def export_npz(checkpoint, out_path, n_per_symbol=None, seed=0,
                 raise ValueError(
                     f"export rejected: {symbol} manifest identity "
                     "does not match the export ancestry")
-    exact_pairing = regime_source == "val" and all(
+    exact_pairing = regime_source == campaign_mod.EXPECTED_SPLIT and all(
         counts[s] == len(val_split[s]["windows"]) for s in stored)
     sidecar = {
-        "schema": GENERATED_SIDECAR_SCHEMA,
+        "schema": campaign_mod.GENERATED_SIDECAR_SCHEMA,
         "input_mode": blob["input_mode"],
         "export_input_mode": export_input_mode,
         "training_manifest_sha256":
@@ -1081,25 +1056,25 @@ def export_npz(checkpoint, out_path, n_per_symbol=None, seed=0,
         "experiment_id": blob.get("experiment_id"),
         "lineage_id": blob.get("lineage_id"),
         "attempt_id": blob.get("attempt_id"),
-        "generator_config_hash": canonical_json_sha256({
+        "generator_config_hash": bench_data_mod.canonical_json_sha256({
             "config": cfg, "model_config": blob["model_config"]}),
         "config_hash": blob.get("config_hash"),
         "campaign_hash": blob.get("campaign_hash"),
-        "selection_digest": (selection_digest(selection)
+        "selection_digest": (campaign_mod.selection_digest(selection)
                              if selection is not None else None),
         "data_fingerprint": blob["data_fingerprint"],
         "sampling_seed": seed,
-        "gen_steps": cfg.get("gen_steps", 20),
+        "gen_steps": cfg["gen_steps"],
         "symbols": sorted(stored),
-        "metric_revision": METRIC_REVISION,
-        "extraction_revision": EXTRACTION_REVISION,
+        "metric_revision": metrics_mod.METRIC_REVISION,
+        "extraction_revision": bench_data_mod.EXTRACTION_REVISION,
         "number_of_windows": {s: int(len(stored[s]))
                               for s in stored},
-        "array_digests": {s: array_digest(stored[s]) for s in stored},
+        "array_digests": {s: bench_data_mod.array_digest(stored[s]) for s in stored},
         "tiled_conditioning": not exact_pairing,
         "fixture": bool(fixture),
         "projection_report": {
-            s: projection_report(pair[0], pair[1])
+            s: metrics_mod.projection_report(pair[0], pair[1])
             for s, pair in gen_pairs.items()},
     }
     if selection is not None:
@@ -1110,19 +1085,19 @@ def export_npz(checkpoint, out_path, n_per_symbol=None, seed=0,
         # updating sidecar digests. The first receipt under an
         # export identity is authoritative: an identical
         # re-export is idempotent, a different one is refused.
-        receipt = make_export_receipt(sidecar)
-        problems = export_receipt_problems(receipt)
+        receipt = campaign_mod.make_export_receipt(sidecar)
+        problems = campaign_mod.export_receipt_problems(receipt)
         if problems:
             raise ValueError(
                 "export rejected: export receipt invalid: "
                 + "; ".join(problems))
         run_dir = os.path.dirname(os.path.realpath(checkpoint))
         registry_path = os.path.join(run_dir, "registry.jsonl")
-        existing = [r for r in load_export_receipts(registry_path)
-                    if export_receipt_key(r)
-                    == export_receipt_key(receipt)]
-        if any(export_receipt_digest(r)
-               != export_receipt_digest(receipt)
+        existing = [r for r in campaign_mod.load_export_receipts(registry_path)
+                    if campaign_mod.export_receipt_key(r)
+                    == campaign_mod.export_receipt_key(receipt)]
+        if any(campaign_mod.export_receipt_digest(r)
+               != campaign_mod.export_receipt_digest(receipt)
                for r in existing):
             raise ValueError(
                 "export rejected: the run registry already "
@@ -1136,11 +1111,11 @@ def export_npz(checkpoint, out_path, n_per_symbol=None, seed=0,
             _registry(run_dir, receipt)
     np.savez_compressed(out_path, **stored)
     with open(out_path + ".manifest.json", "w") as fh:
-        fh.write(dumps_strict(sidecar, indent=2) + "\n")
+        fh.write(strict_json_mod.dumps_strict(sidecar, indent=2) + "\n")
     selection_out = out_path + ".selection.json"
     if selection is not None:
         with open(selection_out, "w") as fh:
-            fh.write(dumps_strict(selection, indent=2) + "\n")
+            fh.write(strict_json_mod.dumps_strict(selection, indent=2) + "\n")
     elif os.path.exists(selection_out):
         # A stale selection artifact must never travel with a
         # non-selected export.
@@ -1149,18 +1124,18 @@ def export_npz(checkpoint, out_path, n_per_symbol=None, seed=0,
 
 
 def _cfg_from_args(args):
-    cfg = dict(DEFAULTS)
+    cfg = dict(campaign_mod.DEFAULT_EXPERIMENT_CONFIG)
     if getattr(args, "config", None):
         with open(args.config) as fh:
-            overrides = loads_strict(fh.read())
-        unknown = sorted(set(overrides) - set(DEFAULTS))
+            overrides = strict_json_mod.loads_strict(fh.read())
+        unknown = sorted(set(overrides) - set(campaign_mod.DEFAULT_EXPERIMENT_CONFIG))
         if unknown:
             raise ValueError(
                 f"config file has unknown keys {unknown}; "
                 "unregistered configuration cannot drift in "
                 "silently")
         cfg.update(overrides)
-    for key in DEFAULTS:
+    for key in campaign_mod.DEFAULT_EXPERIMENT_CONFIG:
         value = getattr(args, key, None)
         if value is not None:
             cfg[key] = value
@@ -1191,7 +1166,7 @@ def main(argv=None):
 
     def train_args(p):
         p.add_argument("--arch", required=True,
-                       choices=["flow", "transformer"])
+                       choices=list(campaign_mod.CANDIDATE_ARCHS))
         p.add_argument("--out", required=True)
         p.add_argument("--config", help="JSON config file")
         p.add_argument("--resume")
@@ -1209,7 +1184,7 @@ def main(argv=None):
 
     p_smoke = sub.add_parser("smoke")
     p_smoke.add_argument("--arch", required=True,
-                         choices=["flow", "transformer"])
+                         choices=list(campaign_mod.CANDIDATE_ARCHS))
     p_smoke.add_argument("--out", default="runs/smoke")
 
     p_gen = sub.add_parser("generate")
@@ -1217,21 +1192,23 @@ def main(argv=None):
     p_gen.add_argument("--out", required=True)
     p_gen.add_argument("--n-per-symbol", type=int,
                        help="default: one per validation window")
-    p_gen.add_argument("--regime-source", choices=["val", "train"],
-                       default="val")
+    p_gen.add_argument("--regime-source",
+                       choices=[campaign_mod.EXPECTED_SPLIT,
+                                campaign_mod.TRAIN_SPLIT],
+                       default=campaign_mod.EXPECTED_SPLIT)
     p_gen.add_argument("--seed", type=int, default=0)
     data_args(p_gen)
 
     args = parser.parse_args(argv)
     if args.command == "smoke":
-        cfg = dict(DEFAULTS, arch=args.arch, max_steps=4, eval_every=2,
+        cfg = dict(campaign_mod.DEFAULT_EXPERIMENT_CONFIG, arch=args.arch, max_steps=4, eval_every=2,
                    eval_windows=16, batch_size=8, checkpoint_minutes=0.0)
-        train_split, val_split = fixture_windows()
+        train_split, val_split = depth_data_mod.fixture_windows()
         summary = train(cfg, train_split, val_split, args.out)
         shapes = export_npz(os.path.join(args.out, "best.pt"),
                             os.path.join(args.out, "gen.npz"),
                             n_per_symbol=16, fixture=True)
-        print(dumps_strict({"smoke": summary, "npz_shapes": shapes},
+        print(strict_json_mod.dumps_strict({"smoke": summary, "npz_shapes": shapes},
                            indent=2))
         return 0
     if args.command == "generate":
@@ -1242,22 +1219,22 @@ def main(argv=None):
             manifest_path=args.manifest, fixture=args.fixture,
             regime_source=args.regime_source,
             exploratory=args.exploratory,
-            campaign=(load_campaign(args.campaign_manifest)
+            campaign=(campaign_mod.load_campaign(args.campaign_manifest)
                       if args.campaign_manifest else None))
-        print(dumps_strict({"npz": args.out, "shapes": shapes},
+        print(strict_json_mod.dumps_strict({"npz": args.out, "shapes": shapes},
                            indent=2))
         return 0
     cfg = _cfg_from_args(args)
     if args.fixture:
-        train_split, val_split = fixture_windows(seed=cfg["seed"])
+        train_split, val_split = depth_data_mod.fixture_windows(seed=cfg["seed"])
     else:
-        train_split, val_split = load_train_val(
+        train_split, val_split = depth_data_mod.load_train_val(
             cache_dir=args.cache_dir, data_root=args.data_root,
             manifest_path=args.manifest, jobs=args.jobs,
             exploratory=args.exploratory)
     train(cfg, train_split, val_split, args.out,
           resume=args.resume,
-          campaign=(load_campaign(args.campaign_manifest)
+          campaign=(campaign_mod.load_campaign(args.campaign_manifest)
                     if args.campaign_manifest else None))
     return 0
 

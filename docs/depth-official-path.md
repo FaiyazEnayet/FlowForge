@@ -60,6 +60,17 @@ fingerprints are recomputed from the actual arrays and window
 ids in memory; stored metadata hashes must agree with the
 recomputed values and never substitute for them.
 
+No official-path module imports names out of another: decision
+constants, revisions, schema field sets, and admission
+functions are read through their authoritative module at call
+time, so no module holds a separately rebindable copy that
+could drift from the frozen protocol. The protocol identity
+binds the full constant set by value; decision containers are
+immutable; default arguments resolve decision constants at
+call time. Package __init__ re-exports are public API only and
+are never read by admission, scoring, training, export, or
+gate code.
+
 Extraction and metrics are frozen as of the fourth audit:
 depth-extract-v3, depth-metrics-v2, populations train 5,208 and
 validation 1,380 windows per symbol, causal retrieval k=1

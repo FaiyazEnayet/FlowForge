@@ -491,14 +491,15 @@ def test_preflight_rejects_edited_protocol_constants(tmp_path,
         lambda path: type("U", (), {"free": 10_000_000_000})())
     ctx = _preflight_ctx(tmp_path)
     from flowforge.bench import campaign as campaign_mod
+    from flowforge.bench import data as data_mod
     # Mutate the actual constants the protocol is built from,
     # not a detached copy of the protocol dictionary.
-    monkeypatch.setattr(campaign_mod, "WINDOW", 61)
+    monkeypatch.setattr(data_mod, "WINDOW", 61)
     result = _run_preflight(ctx)
     assert not result["passed"]
     failed = {c["check"] for c in result["checks"] if not c["passed"]}
     assert "frozen_protocol_hash_matches" in failed
-    monkeypatch.setattr(campaign_mod, "WINDOW", 60)
+    monkeypatch.setattr(data_mod, "WINDOW", 60)
     # The gate threshold itself is inside the frozen protocol:
     # relaxing it to 0% changes the protocol hash.
     monkeypatch.setattr(campaign_mod, "RELATIVE_IMPROVEMENT", 0.0)
@@ -1063,6 +1064,7 @@ def test_end_to_end_campaign_gate_admission(tmp_path):
 
 def test_gate_rejects_live_protocol_drift_before_decision(monkeypatch):
     from flowforge.bench import campaign as campaign_mod
+    from flowforge.bench import data as data_mod
     from flowforge.bench.campaign import campaign_problems
     # Narrow miss under the frozen 5 percent rule.
     scores = {"BTCUSDT": _score(0.0195), "ETHUSDT": _score(0.06)}
@@ -1085,7 +1087,7 @@ def test_gate_rejects_live_protocol_drift_before_decision(monkeypatch):
                       selections, candidate_method="flow")
     monkeypatch.setattr(campaign_mod, "RELATIVE_IMPROVEMENT", 0.05)
     # Any live protocol constant drift is caught the same way.
-    monkeypatch.setattr(campaign_mod, "WINDOW", 61)
+    monkeypatch.setattr(data_mod, "WINDOW", 61)
     with pytest.raises(ValueError, match="live protocol differs"):
         evaluate_gate([report], baseline, campaign, ledger,
                       selections, candidate_method="flow")
@@ -1305,3 +1307,183 @@ def test_training_admission_recomputes_actual_arrays(tmp_path):
                       "ordered_window_ids_hash"):
             with pytest.raises(ValueError):
                 split_fingerprint(split)
+
+
+# --- Sixth audit: independently mutable imported bindings -----------
+
+def test_gate_local_comparator_rebinding_cannot_flip_decision(
+        monkeypatch):
+    from flowforge.bench import campaign as campaign_mod
+    from flowforge.bench import gate as gate_mod
+    # Narrow miss under the frozen rule (audit fixture).
+    scores = {"BTCUSDT": _score(0.0195), "ETHUSDT": _score(0.069)}
+    report = _candidate_report(scores)
+    baseline = _baseline_report()
+    campaign, ledger, selections = _stamp_evidence(
+        [report], baseline, [0])
+    args = ([report], baseline, campaign, ledger, selections,
+            "flow")
+    assert evaluate_gate(*args)["decision"] == "do_not_scale"
+    # The gate holds no comparator binding of its own: creating
+    # one by rebinding the gate module cannot influence the
+    # decision, and the frozen protocol is unchanged.
+    assert not hasattr(gate_mod, "PRIMARY_RETRIEVAL")
+    monkeypatch.setattr(gate_mod, "PRIMARY_RETRIEVAL", "chunk_copy",
+                        raising=False)
+    assert campaign_mod.protocol_hash() == campaign["protocol_hash"]
+    assert evaluate_gate(*args)["decision"] == "do_not_scale"
+    # Rebinding the authoritative comparator instead changes the
+    # live protocol and is rejected before any decision.
+    monkeypatch.setattr(campaign_mod, "PRIMARY_RETRIEVAL",
+                        "chunk_copy")
+    assert campaign_mod.protocol_hash() != campaign["protocol_hash"]
+    with pytest.raises(ValueError, match="live protocol differs"):
+        evaluate_gate(*args)
+
+
+def test_no_imported_bindings_in_official_modules():
+    # Every intra-package reference in the bench and depth-model
+    # modules goes through the authoritative module object, so
+    # no module holds a separately rebindable copy of a decision
+    # constant, revision, schema field set, or admission
+    # function. Package __init__ re-exports are public API only;
+    # no official-path code reads them.
+    import ast
+    import glob
+    offenders = []
+    for path in sorted(
+            glob.glob("flowforge/bench/*.py")
+            + glob.glob("flowforge/depth_models/*.py")):
+        if path.endswith(("__init__.py", "__main__.py")):
+            continue
+        tree = ast.parse(open(path).read())
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ImportFrom) and node.level > 0:
+                # Module imports (from . import data as data_mod)
+                # are the sanctioned form; importing names out of
+                # a module creates the rebindable copy.
+                if any(not (a.asname or a.name).endswith("_mod")
+                       for a in node.names):
+                    offenders.append(
+                        f"{path}:{node.lineno} from-import "
+                        f"{node.module}")
+    assert offenders == []
+
+
+def test_authoritative_constant_drift_rejected(monkeypatch):
+    from flowforge.bench import campaign as campaign_mod
+    from flowforge.bench import data as data_mod
+    from flowforge.bench import metrics as metrics_mod
+    report = _candidate_report(_good())
+    baseline = _baseline_report()
+    campaign, ledger, selections = _stamp_evidence(
+        [report], baseline, [0])
+    drift = [
+        (campaign_mod, "PRIMARY_RETRIEVAL", "chunk_copy"),
+        (campaign_mod, "AUXILIARY_BASELINE", "chunk_copy"),
+        (campaign_mod, "CHUNK_COPY_BASELINE", "persistence"),
+        (campaign_mod, "REQUIRED_BASELINES", ("chunk_copy",)),
+        (campaign_mod, "BEAT_BASELINES", ("chunk_copy",)),
+        (campaign_mod, "ESTIMABLE_BASELINES", ("chunk_copy",)),
+        (campaign_mod, "NONINFERIOR_COMPONENTS", ("temporal",)),
+        (campaign_mod, "IDENTITY_HASH_MAPS", ()),
+        (campaign_mod, "REQUIRED_SYMBOLS", ("BTCUSDT",)),
+        (campaign_mod, "CANDIDATE_ARCHS", ("flow",)),
+        (campaign_mod, "EXPECTED_SPLIT", "train"),
+        (campaign_mod, "RELATIVE_IMPROVEMENT", 0.0),
+        (campaign_mod, "SIDECAR_REQUIRED_FIELDS", ()),
+        (campaign_mod, "CAMPAIGN_SCHEMA", "other"),
+        (campaign_mod, "RESUME_MUTABLE_KEYS", ()),
+        (data_mod, "WINDOW", 61),
+        (data_mod, "HISTORY", 61),
+        (data_mod, "FEATURE_NAMES", data_mod.FEATURE_NAMES[::-1]),
+        (data_mod, "FLOW_FEATURES", ()),
+        (data_mod, "REGIME_NAMES", data_mod.REGIME_NAMES[::-1]),
+        (data_mod, "MAX_EVENT_GAP_MS", 1),
+        (data_mod, "EXTRACTION_REVISION", "other"),
+        (data_mod, "PROVENANCE_SCHEMA", "other"),
+        (data_mod, "SPLIT_UTC_DATES", {"val": ("2026-12-22",)}),
+        (metrics_mod, "METRIC_REVISION", "other"),
+        (metrics_mod, "SCORE_COMPONENTS", ("composite",)),
+        (metrics_mod, "ACF_LAGS", (1,)),
+        (metrics_mod, "ACF_SERIES", ()),
+        (metrics_mod, "MIN_RESPONSE_OBS", 1),
+    ]
+    for module, name, bad in drift:
+        with monkeypatch.context() as mp:
+            mp.setattr(module, name, bad)
+            assert campaign_mod.protocol_hash() != \
+                campaign["protocol_hash"], name
+            assert any("live protocol differs" in p for p in
+                       campaign_mod.campaign_problems(campaign)), name
+
+
+def test_decision_containers_are_immutable():
+    from flowforge.bench import campaign as campaign_mod
+    from flowforge.bench import data as data_mod
+    with pytest.raises(TypeError):
+        campaign_mod.DEFAULT_EXPERIMENT_CONFIG["gen_steps"] = 999
+    with pytest.raises(TypeError):
+        campaign_mod.DEFAULT_MODEL_CONFIGS["flow"]["channels"] = 1
+    with pytest.raises(TypeError):
+        campaign_mod.BASELINE_CONDITIONING["chunk_copy"] = "x"
+    with pytest.raises(TypeError):
+        data_mod.SPLIT_UTC_DATES["val"] = ("2026-12-22",)
+    with pytest.raises(TypeError):
+        train_mod.DEFAULTS["gen_steps"] = 999
+    # The train alias is the authoritative mapping itself.
+    assert train_mod.DEFAULTS is \
+        campaign_mod.DEFAULT_EXPERIMENT_CONFIG
+
+
+def test_importer_local_rebinding_has_no_effect(monkeypatch):
+    import flowforge.bench as bench_pkg
+    from flowforge.bench import cli as cli_mod
+    from flowforge.bench import gate as gate_mod
+    from flowforge.bench import preflight as preflight_mod
+    scores = {"BTCUSDT": _score(0.0195), "ETHUSDT": _score(0.069)}
+    report = _candidate_report(scores)
+    baseline = _baseline_report()
+    campaign, ledger, selections = _stamp_evidence(
+        [report], baseline, [0])
+    args = ([report], baseline, campaign, ledger, selections,
+            "flow")
+    assert evaluate_gate(*args)["decision"] == "do_not_scale"
+    # Names that used to be imported copies in these modules.
+    for module, name, bad in [
+            (gate_mod, "REQUIRED_BASELINES", ("chunk_copy",)),
+            (gate_mod, "RELATIVE_IMPROVEMENT", 0.0),
+            (gate_mod, "campaign_problems", lambda c: []),
+            (cli_mod, "WINDOW", 61),
+            (cli_mod, "verify_export_receipt", lambda *a, **k: []),
+            (preflight_mod, "campaign_problems", lambda c: []),
+            (train_mod, "campaign_problems", lambda c: []),
+            (train_mod, "DEFAULTS", {"gen_steps": 999}),
+            (bench_pkg, "WINDOW", 61)]:
+        monkeypatch.setattr(module, name, bad, raising=False)
+    assert evaluate_gate(*args)["decision"] == "do_not_scale"
+
+
+def test_decision_defaults_resolve_at_call_time():
+    # Default arguments must not capture decision constants at
+    # function definition time.
+    from flowforge.bench.data import (
+        load_split_windows, make_causal_windows, make_windows,
+        validate_cache_blob)
+    from flowforge.depth_models.models import (
+        FlowMatchingGenerator, TransformerGenerator)
+    from flowforge.depth_models.train import generate_windows
+    for func, params in [
+            (make_windows, ("window",)),
+            (make_causal_windows, ("window", "history")),
+            (validate_cache_blob, ("window",)),
+            (load_split_windows, ("window",)),
+            (generate_windows, ("gen_steps",)),
+            (FlowMatchingGenerator.__init__,
+             ("channels", "blocks", "cond_dim")),
+            (TransformerGenerator.__init__,
+             ("d_model", "layers", "heads", "cond_dim"))]:
+        signature = inspect.signature(func)
+        for param in params:
+            assert signature.parameters[param].default is None, \
+                (func.__name__, param)

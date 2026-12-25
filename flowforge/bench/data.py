@@ -21,6 +21,7 @@ import hashlib
 import heapq
 import json
 import os
+from types import MappingProxyType
 from concurrent.futures import ProcessPoolExecutor
 
 import numpy as np
@@ -53,11 +54,16 @@ PROVENANCE_SCHEMA = "flowforge-depth-cache-provenance-v3"
 # window's history and target must also lie inside these dates, so a
 # session starting at 23:09 cannot leak next-day seconds into a
 # held-out day split.
-SPLIT_UTC_DATES = {
+SPLIT_UTC_DATES = MappingProxyType({
     "train": ("2026-12-17", "2026-12-18", "2026-12-19", "2026-12-20"),
     "val": ("2026-12-21",),
     "test": ("2026-12-22", "2026-12-23"),
-}
+})
+# Features that describe flow during a second; a frozen book has
+# none. Single definition, read through this module everywhere.
+FLOW_FEATURES = ("log_mid_return_bps", "log_trade_count",
+                 "signed_volume_ratio", "log_trade_volume",
+                 "log_depth_updates")
 
 
 def _sha256_bytes(blob):
@@ -668,8 +674,9 @@ def _sample(bids, asks, prev_mid, grid_t, t_time, t_qty, t_signed,
     return row, mid
 
 
-def make_windows(features, window=WINDOW, stride=None):
+def make_windows(features, window=None, stride=None):
     """Non-overlapping windows by default; deterministic order."""
+    window = WINDOW if window is None else window
     stride = stride or window
     starts = range(0, len(features) - window + 1, stride)
     if len(features) < window:
@@ -678,8 +685,8 @@ def make_windows(features, window=WINDOW, stride=None):
 
 
 def make_causal_windows_with_meta(features, sample_times=None,
-                                  segment_ids=None, window=WINDOW,
-                                  history=HISTORY, date_bounds_ms=None):
+                                  segment_ids=None, window=None,
+                                  history=None, date_bounds_ms=None):
     """Causal windows plus per-window provenance and reconciliation.
 
     A target is kept only when the `history` seconds immediately
@@ -695,6 +702,8 @@ def make_causal_windows_with_meta(features, sample_times=None,
     where boundary_exclusions counts aligned windows dropped only
     by the UTC date bounds.
     """
+    window = WINDOW if window is None else window
+    history = HISTORY if history is None else history
     feats = np.asarray(features, dtype=np.float64)
     n = len(feats)
     if sample_times is None:
@@ -766,7 +775,7 @@ def make_causal_windows_with_meta(features, sample_times=None,
 
 
 def make_causal_windows(features, sample_times=None, segment_ids=None,
-                        window=WINDOW, history=HISTORY):
+                        window=None, history=None):
     """(targets, regimes, excluded); see _with_meta for provenance."""
     out = make_causal_windows_with_meta(
         features, sample_times, segment_ids, window, history)
@@ -983,7 +992,7 @@ def read_cache_provenance(blob, cache_path):
     return prov
 
 
-def validate_cache_blob(blob, cache_path, split, window=WINDOW,
+def validate_cache_blob(blob, cache_path, split, window=None,
                         manifest=None, rows=None, symbols=None,
                         max_per_symbol=None):
     """Single authoritative cache validation for every loader.
@@ -993,6 +1002,7 @@ def validate_cache_blob(blob, cache_path, split, window=WINDOW,
     must still be complete and internally consistent, and session
     start dates encoded in session names must fit the split.
     """
+    window = WINDOW if window is None else window
     prov = read_cache_provenance(blob, cache_path)
     expected = {
         "schema": PROVENANCE_SCHEMA,
@@ -1077,7 +1087,7 @@ def _unpack_cache(blob, prov):
 
 
 def load_split_windows(data_root, manifest, split, symbols=None,
-                       max_per_symbol=None, window=WINDOW, jobs=1,
+                       max_per_symbol=None, window=None, jobs=1,
                        cache_path=None):
     """Causal windows for a split with enforced cache identity.
 
@@ -1089,6 +1099,7 @@ def load_split_windows(data_root, manifest, split, symbols=None,
     split, caps, schema, extraction revision, session list, and
     array digests exactly.
     """
+    window = WINDOW if window is None else window
     validate_manifest(manifest)
     rows = split_sessions(manifest, split, symbols, max_per_symbol)
     if cache_path and os.path.exists(cache_path):

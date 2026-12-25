@@ -553,3 +553,51 @@ changed because the protocol identity now binds the admission
 source and explicit comparison margins, so the candidate hash
 changed with it. Approval remains the owner's decision.
 Residual limits are stated in docs/depth-official-path.md.
+
+## Sixth audit (head c2cea65): independently mutable imported bindings
+
+The sixth audit verified all three fifth-audit fixes and the
+regenerated campaign candidate, and reproduced one remaining
+blocker: the gate imported PRIMARY_RETRIEVAL directly from the
+campaign module, so rebinding the gate module's own copy to
+chunk_copy flipped a narrow miss from do_not_scale to scale
+while the frozen protocol hash, campaign, selection, ledger,
+and reports were unchanged. The fixture was reproduced against
+c2cea65, then flipped.
+
+Fix, applied to the whole class rather than the one binding:
+no module in flowforge/bench or flowforge/depth_models imports
+names out of another official-path module. Every decision
+constant, revision, schema field set, and admission function is
+read through its authoritative module object at call time, so
+there is no second copy to rebind. Shared constants that were
+duplicated as literals or parallel definitions (gate comparison
+roles, baseline conditioning labels, resume-mutable keys,
+symbol set, model and training defaults, flow features, score
+components) now have one definition, in the campaign, data, or
+metrics module. The frozen protocol identity binds all of them
+by value, plus split dates, extraction and metric constants,
+and schema field sets, so rebinding or editing any authoritative
+constant changes the live protocol hash and fails admission.
+Decision containers are immutable mappings, feature indices are
+resolved per call from the authoritative feature order, and
+default arguments no longer capture decision constants at
+function definition time. Package __init__ re-exports remain
+public API only; no official-path code reads them, and rebinding
+them has no effect on admission or the gate.
+
+Tests: test_gate_local_comparator_rebinding_cannot_flip_decision,
+test_no_imported_bindings_in_official_modules,
+test_authoritative_constant_drift_rejected,
+test_decision_containers_are_immutable,
+test_importer_local_rebinding_has_no_effect,
+test_decision_defaults_resolve_at_call_time.
+
+Extraction, metrics, architectures, and baseline results remain
+frozen: populations train 5,208 and validation 1,380 per symbol,
+all 16 composites unchanged, test untouched. The campaign
+candidate was regenerated; its hash changed because the
+protocol identity now binds the full constant set and the
+admission source changed. Approval remains the owner's
+decision. Residual limits are stated in
+docs/depth-official-path.md.

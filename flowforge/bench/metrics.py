@@ -14,13 +14,21 @@ from __future__ import annotations
 
 import numpy as np
 
-from .data import FEATURE_NAMES
+from . import data as data_mod
 
 METRIC_REVISION = "depth-metrics-v2"
-IDX = {name: i for i, name in enumerate(FEATURE_NAMES)}
+SCORE_COMPONENTS = ("composite", "marginal", "temporal",
+                    "conditional", "validity")
 ACF_SERIES = ("log_mid_return_bps", "spread_bps", "imbalance5")
 ACF_LAGS = (1, 5, 10)
 MIN_RESPONSE_OBS = 10
+
+
+def _feature_index(name):
+    # Resolved per call from the authoritative feature
+    # order; a captured index dict could drift from it
+    # without changing the frozen protocol hash.
+    return data_mod.FEATURE_NAMES.index(name)
 
 
 def _flat(windows):
@@ -55,7 +63,7 @@ def marginal_score(real, gen):
     r, g = _flat(real), _flat(gen)
     scale = r.std(axis=0) + 1e-12
     per = {name: wasserstein1(r[:, i], g[:, i]) / scale[i]
-           for i, name in enumerate(FEATURE_NAMES)}
+           for i, name in enumerate(data_mod.FEATURE_NAMES)}
     return float(np.mean(list(per.values()))), per
 
 
@@ -88,8 +96,8 @@ def temporal_score(real, gen):
                 else (False,):
             label = f"abs_{name}" if absolute else name
             for lag in ACF_LAGS:
-                real_acf, real_deg = _acf(real, IDX[name], lag, absolute)
-                gen_acf, gen_deg = _acf(gen, IDX[name], lag, absolute)
+                real_acf, real_deg = _acf(real, _feature_index(name), lag, absolute)
+                gen_acf, gen_deg = _acf(gen, _feature_index(name), lag, absolute)
                 err = abs(real_acf - gen_acf)
                 errs.append(err)
                 per[f"{label}_lag{lag}"] = err
@@ -137,11 +145,11 @@ def conditional_score(real, gen):
     edges collapse bins deterministically and are recorded.
     """
     r, g = _flat(real), _flat(gen)
-    ret_r = np.abs(r[:, IDX["log_mid_return_bps"]])
-    ret_g = np.abs(g[:, IDX["log_mid_return_bps"]])
+    ret_r = np.abs(r[:, _feature_index("log_mid_return_bps")])
+    ret_g = np.abs(g[:, _feature_index("log_mid_return_bps")])
     edges = np.unique(np.quantile(ret_r, [1 / 3, 2 / 3]))
     bounds = [-np.inf, *edges.tolist(), np.inf]
-    spread_scale = r[:, IDX["spread_bps"]].std() + 1e-12
+    spread_scale = r[:, _feature_index("spread_bps")].std() + 1e-12
     tercile_errs, missing = [], []
     bin_rows = []
     for lo, hi in zip(bounds[:-1], bounds[1:]):
@@ -149,7 +157,7 @@ def conditional_score(real, gen):
         mask_g = (ret_g > lo) & (ret_g <= hi)
         bin_rows.append((lo, hi, mask_r, mask_g))
     occupied_gen_means = [
-        g[mask_g, IDX["spread_bps"]].mean()
+        g[mask_g, _feature_index("spread_bps")].mean()
         for _lo, _hi, _mr, mask_g in bin_rows if mask_g.sum()]
     for lo, hi, mask_r, mask_g in bin_rows:
         if mask_r.sum() == 0:
@@ -158,7 +166,7 @@ def conditional_score(real, gen):
                             "side": "real", "real_n": 0,
                             "gen_n": int(mask_g.sum())})
             continue
-        real_mean = r[mask_r, IDX["spread_bps"]].mean()
+        real_mean = r[mask_r, _feature_index("spread_bps")].mean()
         if mask_g.sum() == 0:
             missing.append({"component": "spread_by_vol_tercile",
                             "bin": [_bin_bound(lo), _bin_bound(hi)],
@@ -171,7 +179,7 @@ def conditional_score(real, gen):
                                 / spread_scale)
             continue
         tercile_errs.append(abs(
-            real_mean - g[mask_g, IDX["spread_bps"]].mean())
+            real_mean - g[mask_g, _feature_index("spread_bps")].mean())
             / spread_scale)
     spread_err = float(np.mean(tercile_errs)) if tercile_errs \
         else float("nan")
@@ -180,9 +188,9 @@ def conditional_score(real, gen):
     for x_name, lag in (("imbalance5", 1), ("signed_volume_ratio", 0),
                         ("signed_volume_ratio", 1)):
         real_corr, real_deg = _corr_pairs(
-            real, IDX[x_name], IDX["log_mid_return_bps"], lag)
+            real, _feature_index(x_name), _feature_index("log_mid_return_bps"), lag)
         gen_corr, gen_deg = _corr_pairs(
-            gen, IDX[x_name], IDX["log_mid_return_bps"], lag)
+            gen, _feature_index(x_name), _feature_index("log_mid_return_bps"), lag)
         lead_errs.append(abs(real_corr - gen_corr))
         if real_deg or gen_deg:
             degenerate.append({
@@ -192,9 +200,9 @@ def conditional_score(real, gen):
 
     def response(windows, threshold):
         x = np.asarray(windows, dtype=np.float64)
-        sv = x[:, :-5, IDX["signed_volume_ratio"]]
+        sv = x[:, :-5, _feature_index("signed_volume_ratio")]
         fwd = np.stack([x[:, k + 1:k + 6,
-                          IDX["log_mid_return_bps"]].sum(1)
+                          _feature_index("log_mid_return_bps")].sum(1)
                         for k in range(x.shape[1] - 5)], axis=1)
         mask = np.abs(sv) >= threshold
         if mask.sum() < MIN_RESPONSE_OBS:
@@ -203,8 +211,8 @@ def conditional_score(real, gen):
             int(mask.sum())
 
     threshold = float(np.quantile(
-        np.abs(r[:, IDX["signed_volume_ratio"]]), 0.9))
-    ret_scale = r[:, IDX["log_mid_return_bps"]].std() + 1e-12
+        np.abs(r[:, _feature_index("signed_volume_ratio")]), 0.9))
+    ret_scale = r[:, _feature_index("log_mid_return_bps")].std() + 1e-12
     resp_r, n_r = response(real, threshold)
     resp_g, n_g = response(gen, threshold)
     if resp_r is None or resp_g is None:
@@ -239,15 +247,15 @@ def validity_score(gen):
     g = _flat(gen)
     rates = {
         "nonpositive_spread_rate": float(
-            np.mean(g[:, IDX["spread_bps"]] <= 0)),
+            np.mean(g[:, _feature_index("spread_bps")] <= 0)),
         "imbalance_out_of_range_rate": float(np.mean(
-            (np.abs(g[:, IDX["imbalance5"]]) > 1)
-            | (np.abs(g[:, IDX["imbalance20"]]) > 1))),
+            (np.abs(g[:, _feature_index("imbalance5")]) > 1)
+            | (np.abs(g[:, _feature_index("imbalance20")]) > 1))),
         "negative_depth_rate": float(np.mean(
-            (g[:, IDX["log_bid_depth5"]] < 0)
-            | (g[:, IDX["log_ask_depth5"]] < 0)
-            | (g[:, IDX["log_bid_depth20"]] < 0)
-            | (g[:, IDX["log_ask_depth20"]] < 0))),
+            (g[:, _feature_index("log_bid_depth5")] < 0)
+            | (g[:, _feature_index("log_ask_depth5")] < 0)
+            | (g[:, _feature_index("log_bid_depth20")] < 0)
+            | (g[:, _feature_index("log_ask_depth20")] < 0))),
         "nonfinite_rate": float(np.mean(~np.isfinite(g))),
     }
     return float(np.mean(list(rates.values()))), rates
@@ -265,26 +273,26 @@ def physical_consistency(gen):
     g = _flat(gen)
     out = {}
     for level in (5, 20):
-        bid = np.expm1(g[:, IDX[f"log_bid_depth{level}"]])
-        ask = np.expm1(g[:, IDX[f"log_ask_depth{level}"]])
+        bid = np.expm1(g[:, _feature_index(f"log_bid_depth{level}")])
+        ask = np.expm1(g[:, _feature_index(f"log_ask_depth{level}")])
         implied = (bid - ask) / (bid + ask + 1e-12)
-        resid = np.abs(g[:, IDX[f"imbalance{level}"]] - implied)
+        resid = np.abs(g[:, _feature_index(f"imbalance{level}")] - implied)
         out[f"imbalance{level}_residual_mean"] = float(resid.mean())
         out[f"imbalance{level}_residual_p95"] = float(
             np.quantile(resid, 0.95))
-    bid5 = np.expm1(g[:, IDX["log_bid_depth5"]])
-    ask5 = np.expm1(g[:, IDX["log_ask_depth5"]])
-    bid20 = np.expm1(g[:, IDX["log_bid_depth20"]])
-    ask20 = np.expm1(g[:, IDX["log_ask_depth20"]])
+    bid5 = np.expm1(g[:, _feature_index("log_bid_depth5")])
+    ask5 = np.expm1(g[:, _feature_index("log_ask_depth5")])
+    bid20 = np.expm1(g[:, _feature_index("log_bid_depth20")])
+    ask20 = np.expm1(g[:, _feature_index("log_ask_depth20")])
     out["nested_bid_violation_rate"] = float(np.mean(bid20 < bid5))
     out["nested_ask_violation_rate"] = float(np.mean(ask20 < ask5))
     out["nested_bid_shortfall_mean"] = float(
         np.maximum(bid5 - bid20, 0).mean())
     out["nested_ask_shortfall_mean"] = float(
         np.maximum(ask5 - ask20, 0).mean())
-    zero_count = g[:, IDX["log_trade_count"]] == 0
-    zero_vol = g[:, IDX["log_trade_volume"]] == 0
-    zero_signed = g[:, IDX["signed_volume_ratio"]] == 0
+    zero_count = g[:, _feature_index("log_trade_count")] == 0
+    zero_vol = g[:, _feature_index("log_trade_volume")] == 0
+    zero_signed = g[:, _feature_index("signed_volume_ratio")] == 0
     out["zero_trade_inconsistency_rate"] = float(np.mean(
         (zero_count != zero_vol) | (zero_count & ~zero_signed)))
     return out
@@ -297,7 +305,7 @@ def projection_report(raw, projected):
         raise ValueError(f"shape mismatch raw {r.shape} vs {p.shape}")
     delta = np.abs(p - r)
     per_feature = {}
-    for i, name in enumerate(FEATURE_NAMES):
+    for i, name in enumerate(data_mod.FEATURE_NAMES):
         changed = delta[:, i] > 0
         per_feature[name] = {
             "changed_rate": float(changed.mean()),

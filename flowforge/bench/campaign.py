@@ -54,11 +54,11 @@ import glob
 import hashlib
 import json
 import os
+from types import MappingProxyType
 
-from .data import (EXTRACTION_REVISION, FEATURE_NAMES, HISTORY,
-                   REGIME_NAMES, WINDOW, canonical_json_sha256)
-from .metrics import METRIC_REVISION
-from .strict_json import dumps_strict, loads_strict
+from . import data as data_mod
+from . import metrics as metrics_mod
+from . import strict_json as strict_json_mod
 
 CAMPAIGN_SCHEMA = "flowforge-depth-campaign-v2"
 SELECTION_SCHEMA = "flowforge-depth-selection-v1"
@@ -67,10 +67,54 @@ GENERATED_SIDECAR_SCHEMA = "flowforge-depth-generated-v4"
 EXPORT_RECEIPT_SCHEMA = "flowforge-depth-export-receipt-v1"
 
 PRIMARY_RETRIEVAL = "causal_regime_retrieval"
-REQUIRED_BASELINES = ("chunk_copy", "persistence", PRIMARY_RETRIEVAL)
+AUXILIARY_BASELINE = "persistence"
+CHUNK_COPY_BASELINE = "chunk_copy"
+SECONDARY_RETRIEVAL = "causal_regime_retrieval_k8"
+REQUIRED_BASELINES = (CHUNK_COPY_BASELINE, AUXILIARY_BASELINE,
+                      PRIMARY_RETRIEVAL)
+# Gate comparison roles, defined once here and read through this
+# module by the gate: a copy captured in another module could be
+# rebound there without changing the frozen protocol hash.
+BEAT_BASELINES = (CHUNK_COPY_BASELINE, AUXILIARY_BASELINE)
+ESTIMABLE_BASELINES = (CHUNK_COPY_BASELINE, PRIMARY_RETRIEVAL)
+NONINFERIOR_COMPONENTS = ("conditional", "temporal")
+IDENTITY_HASH_MAPS = ("ordered_window_ids_hash",
+                      "conditioning_hash", "target_array_hash")
 REQUIRED_SYMBOLS = ("BTCUSDT", "ETHUSDT")
 CANDIDATE_ARCHS = ("flow", "transformer")
 EXPECTED_SPLIT = "val"
+TRAIN_SPLIT = "train"
+TEST_SPLIT = "test"
+# Config keys a resume may change as an explicit budget or
+# schedule extension; every other key is lineage-defining.
+RESUME_MUTABLE_KEYS = ("max_steps", "max_minutes", "patience",
+                       "eval_every", "checkpoint_minutes")
+# Declared conditioning of every baseline method in the report.
+BASELINE_CONDITIONING = MappingProxyType({
+    "persistence": (
+        "causal: last observable historical book state held frozen, "
+        "flow features at no-change values; auxiliary sanity "
+        "control, not information-parity rival"),
+    "chunk_copy": "unconditional, train windows only",
+    "causal_regime_retrieval": (
+        "causal regime vector from the 60 seconds strictly before "
+        "each target window; candidate keys are causal train "
+        "history summaries, same symbol, exact nearest neighbor; "
+        "primary gate comparator"),
+    "causal_regime_retrieval_k8": (
+        "same causal conditioning, uniform draw among the eight "
+        "nearest train candidates, seeded; secondary comparator"),
+    "oracle_regime_chunk_copy_diagnostic": (
+        "DIAGNOSTIC ONLY, retired oracle conditioning on the target "
+        "window's own regime summary; never part of the gate"),
+    "oracle_first_target_state_persistence_diagnostic": (
+        "DIAGNOSTIC ONLY, retired persistence reading the first "
+        "target second; never part of the gate"),
+    "gaussian_var": "unconditional VAR(1), train windows only, raw",
+    "gaussian_var_projected_diagnostic": (
+        "DIAGNOSTIC ONLY, VAR output after the neural generators' "
+        "physical projection, for validity asymmetry accounting"),
+})
 # The registered resource decision rule. It lives here, inside
 # the frozen protocol identity below, and the gate reads this
 # exact value: changing the threshold changes the protocol hash
@@ -78,24 +122,25 @@ EXPECTED_SPLIT = "val"
 RELATIVE_IMPROVEMENT = 0.05
 
 # Training configuration keys frozen per campaign experiment.
-# Mirrors depth_models.train.DEFAULTS; a test pins the equality
-# so the two cannot drift apart silently.
+# depth_models.train.DEFAULTS is this same mapping, not a copy.
 EXPERIMENT_CONFIG_KEYS = (
     "batch_size", "lr", "max_steps", "max_minutes", "eval_every",
     "eval_windows", "patience", "checkpoint_minutes", "seed",
     "gen_steps")
-DEFAULT_EXPERIMENT_CONFIG = {
+DEFAULT_EXPERIMENT_CONFIG = MappingProxyType({
     "batch_size": 64, "lr": 2e-4, "max_steps": 8000,
     "max_minutes": 300.0, "eval_every": 1000, "eval_windows": 0,
     "patience": 4, "checkpoint_minutes": 15.0, "seed": 0,
-    "gen_steps": 20}
-# Mirrors depth_models.models.build_model defaults; pinned by test.
-DEFAULT_MODEL_CONFIGS = {
-    "flow": {"arch": "flow", "channels": 256, "blocks": 8,
-             "cond_dim": 128},
-    "transformer": {"arch": "transformer", "d_model": 256,
-                    "layers": 6, "heads": 8, "cond_dim": 128},
-}
+    "gen_steps": 20})
+# Authoritative model defaults; build_model reads these.
+DEFAULT_MODEL_CONFIGS = MappingProxyType({
+    "flow": MappingProxyType(
+        {"arch": "flow", "channels": 256, "blocks": 8,
+         "cond_dim": 128}),
+    "transformer": MappingProxyType(
+        {"arch": "transformer", "d_model": 256, "layers": 6,
+         "heads": 8, "cond_dim": 128}),
+})
 
 CAMPAIGN_REQUIRED_FIELDS = (
     "schema", "protocol_hash", "split_manifest_sha256",
@@ -178,22 +223,65 @@ def registered_protocol():
     """
     return {
         "admission_source_sha256": admission_source_sha256(),
-        "metric_revision": METRIC_REVISION,
-        "extraction_revision": EXTRACTION_REVISION,
-        "window": WINDOW,
-        "history": HISTORY,
-        "features": list(FEATURE_NAMES),
-        "regimes": list(REGIME_NAMES),
+        "schemas": {
+            "campaign": CAMPAIGN_SCHEMA,
+            "selection": SELECTION_SCHEMA,
+            "ledger": LEDGER_SCHEMA,
+            "generated_sidecar": GENERATED_SIDECAR_SCHEMA,
+            "export_receipt": EXPORT_RECEIPT_SCHEMA,
+            "cache_provenance": data_mod.PROVENANCE_SCHEMA,
+        },
+        "required_fields": {
+            "campaign": list(CAMPAIGN_REQUIRED_FIELDS),
+            "selection": list(SELECTION_REQUIRED_FIELDS),
+            "sidecar": list(SIDECAR_REQUIRED_FIELDS),
+            "export_receipt": list(EXPORT_RECEIPT_REQUIRED_FIELDS),
+            "generation_config": list(GENERATION_CONFIG_FIELDS),
+        },
+        "metric_revision": metrics_mod.METRIC_REVISION,
+        "extraction_revision": data_mod.EXTRACTION_REVISION,
+        "window": data_mod.WINDOW,
+        "history": data_mod.HISTORY,
+        "features": list(data_mod.FEATURE_NAMES),
+        "flow_features": list(data_mod.FLOW_FEATURES),
+        "regimes": list(data_mod.REGIME_NAMES),
+        "max_event_gap_ms": data_mod.MAX_EVENT_GAP_MS,
+        "split_utc_dates": {
+            split: list(dates)
+            for split, dates in data_mod.SPLIT_UTC_DATES.items()},
+        "cache_array_suffixes": list(data_mod.CACHE_ARRAY_SUFFIXES),
+        "score_components": list(metrics_mod.SCORE_COMPONENTS),
+        "acf_series": list(metrics_mod.ACF_SERIES),
+        "acf_lags": list(metrics_mod.ACF_LAGS),
+        "min_response_obs": metrics_mod.MIN_RESPONSE_OBS,
         "required_symbols": list(REQUIRED_SYMBOLS),
         "required_baselines": list(REQUIRED_BASELINES),
         "primary_retrieval": PRIMARY_RETRIEVAL,
+        "auxiliary_baseline": AUXILIARY_BASELINE,
+        "chunk_copy_baseline": CHUNK_COPY_BASELINE,
+        "secondary_retrieval": SECONDARY_RETRIEVAL,
+        "beat_baselines": list(BEAT_BASELINES),
+        "estimable_baselines": list(ESTIMABLE_BASELINES),
+        "noninferior_components": list(NONINFERIOR_COMPONENTS),
+        "identity_hash_maps": list(IDENTITY_HASH_MAPS),
+        "baseline_conditioning": dict(BASELINE_CONDITIONING),
+        "candidate_archs": list(CANDIDATE_ARCHS),
+        "expected_split": EXPECTED_SPLIT,
+        "train_split": TRAIN_SPLIT,
+        "test_split": TEST_SPLIT,
+        "experiment_config_keys": list(EXPERIMENT_CONFIG_KEYS),
+        "default_experiment_config": dict(DEFAULT_EXPERIMENT_CONFIG),
+        "default_model_configs": {
+            arch: dict(cfg)
+            for arch, cfg in DEFAULT_MODEL_CONFIGS.items()},
+        "resume_mutable_keys": list(RESUME_MUTABLE_KEYS),
         "relative_improvement": RELATIVE_IMPROVEMENT,
         "comparison_rules": {
             "scopes": ["per_symbol", "pooled"],
-            "beat": ["chunk_copy", "persistence"],
+            "beat": list(BEAT_BASELINES),
             "beat_rule": "candidate composite strictly below "
                          "comparator composite",
-            "noninferior_to_primary": ["conditional", "temporal"],
+            "noninferior_to_primary": list(NONINFERIOR_COMPONENTS),
             "noninferiority_margin": 0.0,
             "composite_relative_improvement_vs_primary":
                 RELATIVE_IMPROVEMENT,
@@ -206,13 +294,8 @@ def registered_protocol():
     }
 
 
-# Kept as a live view for inspection; protocol_hash() rebuilds
-# from constants so a mutated threshold cannot hide.
-REGISTERED_PROTOCOL = registered_protocol()
-
-
 def protocol_hash():
-    return canonical_json_sha256(registered_protocol())
+    return data_mod.canonical_json_sha256(registered_protocol())
 
 
 def is_genuine_int(value):
@@ -226,7 +309,7 @@ def is_hex64(value):
 
 def array_fingerprint(identity):
     """Fingerprint binding target values, ids, and conditioning."""
-    return canonical_json_sha256({
+    return data_mod.canonical_json_sha256({
         key: identity[key] for key in (
             "manifest_sha256", "split", "extraction_revision",
             "symbols", "ordered_window_ids_hash",
@@ -257,7 +340,7 @@ def canonical_experiment_config(arch, cfg, model_config,
 
 def experiment_config_hash(arch, cfg, model_config,
                            grad_checkpointing=False):
-    return canonical_json_sha256(canonical_experiment_config(
+    return data_mod.canonical_json_sha256(canonical_experiment_config(
         arch, cfg, model_config, grad_checkpointing))
 
 
@@ -272,7 +355,7 @@ def default_experiment(arch, training_seed):
 
 
 def campaign_hash(campaign):
-    return canonical_json_sha256(campaign)
+    return data_mod.canonical_json_sha256(campaign)
 
 
 def report_digest(report):
@@ -283,13 +366,13 @@ def report_digest(report):
     the identical digest. Every score, identity, sidecar, and
     campaign field is inside the digest.
     """
-    return canonical_json_sha256({
+    return data_mod.canonical_json_sha256({
         k: v for k, v in report.items()
         if k != "runtime_seconds"})
 
 
 def selection_digest(selection):
-    return canonical_json_sha256(selection)
+    return data_mod.canonical_json_sha256(selection)
 
 
 def _experiment_problems(entry, campaign):
@@ -467,7 +550,7 @@ def campaign_problems(campaign):
 
 def load_campaign(path):
     with open(path) as fh:
-        campaign = loads_strict(fh.read())
+        campaign = strict_json_mod.loads_strict(fh.read())
     problems = campaign_problems(campaign)
     if problems:
         raise ValueError("campaign manifest rejected: "
@@ -538,7 +621,7 @@ def selection_problems(selection):
 
 def load_selection(path):
     with open(path) as fh:
-        selection = loads_strict(fh.read())
+        selection = strict_json_mod.loads_strict(fh.read())
     problems = selection_problems(selection)
     if problems:
         raise ValueError("selection artifact rejected: "
@@ -588,7 +671,7 @@ def load_ledger(path):
         for line in fh:
             line = line.strip()
             if line:
-                entries.append(loads_strict(line))
+                entries.append(strict_json_mod.loads_strict(line))
     return entries
 
 
@@ -621,13 +704,13 @@ def append_ledger(path, entry):
                 "report for this experiment/checkpoint; refusing "
                 "a second official identity for the same run")
     with open(path, "a") as fh:
-        fh.write(dumps_strict(entry) + "\n")
+        fh.write(strict_json_mod.dumps_strict(entry) + "\n")
     return entry
 
 
 def sidecar_digest(sidecar):
     """Canonical digest of the complete export sidecar."""
-    return canonical_json_sha256(sidecar)
+    return data_mod.canonical_json_sha256(sidecar)
 
 
 def make_export_receipt(sidecar):
@@ -670,7 +753,7 @@ def make_export_receipt(sidecar):
 
 def export_receipt_digest(receipt):
     """Digest of receipt evidence content, registry time aside."""
-    return canonical_json_sha256({
+    return data_mod.canonical_json_sha256({
         k: v for k, v in receipt.items() if k != "time"})
 
 
@@ -770,7 +853,7 @@ def load_export_receipts(registry_path):
             line = line.strip()
             if not line:
                 continue
-            record = loads_strict(line)
+            record = strict_json_mod.loads_strict(line)
             if isinstance(record, dict) \
                     and record.get("event") == "export_receipt":
                 receipts.append({k: v for k, v in record.items()

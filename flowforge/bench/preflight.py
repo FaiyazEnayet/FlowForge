@@ -35,41 +35,31 @@ import sys
 
 import numpy as np
 
-from .campaign import (
-    CAMPAIGN_REQUIRED_FIELDS, CAMPAIGN_SCHEMA, REGISTERED_PROTOCOL,
-    REQUIRED_BASELINES, REQUIRED_SYMBOLS, array_fingerprint,
-    campaign_hash, campaign_problems, default_experiment,
-    is_genuine_int, protocol_hash, registered_protocol,
-    report_digest)
-from .data import (WINDOW, array_digest, load_manifest,
-                   load_split_windows, manifest_sha256,
-                   ordered_ids_hash, split_sessions, window_ids)
-from .metrics import METRIC_REVISION
-from .strict_json import dumps_strict, loads_strict
+from . import campaign as campaign_mod
+from . import data as data_mod
+from . import metrics as metrics_mod
+from . import strict_json as strict_json_mod
 
-__all__ = ["CAMPAIGN_SCHEMA", "REGISTERED_PROTOCOL",
-           "array_fingerprint", "build_campaign_manifest",
-           "protocol_hash", "registered_protocol",
-           "run_preflight"]
+__all__ = ["build_campaign_manifest", "run_preflight"]
 
 
 def _split_identity(manifest, split, windows, meta):
-    rows = split_sessions(manifest, split)
+    rows = data_mod.split_sessions(manifest, split)
     session_names = [r["session"] for r in rows]
     ids_hash, conditioning_hash, target_hash = {}, {}, {}
     for symbol in sorted(windows):
         wm = meta["window_meta"][symbol]
         sessions = [session_names[i] for i in wm["session_idx"]]
-        ids_hash[symbol] = ordered_ids_hash(window_ids(
+        ids_hash[symbol] = data_mod.ordered_ids_hash(data_mod.window_ids(
             symbol, sessions, wm["segment_ids"],
             wm["target_start_ms"]))
-        conditioning_hash[symbol] = array_digest(
+        conditioning_hash[symbol] = data_mod.array_digest(
             meta["regimes"][symbol])
-        target_hash[symbol] = array_digest(windows[symbol])
+        target_hash[symbol] = data_mod.array_digest(windows[symbol])
     return {
-        "manifest_sha256": manifest_sha256(manifest),
+        "manifest_sha256": data_mod.manifest_sha256(manifest),
         "split": split,
-        "metric_revision": METRIC_REVISION,
+        "metric_revision": metrics_mod.METRIC_REVISION,
         "extraction_revision": meta["provenance"][
             "extraction_revision"],
         "symbols": sorted(windows),
@@ -82,16 +72,15 @@ def _split_identity(manifest, split, windows, meta):
     }
 
 
-
 def _load_identities(manifest, cache_dir, data_root):
     identities, loaded, errors = {}, [], {}
     for split in ("train", "val"):
-        cache = os.path.join(cache_dir, f"{split}-w{WINDOW}-causal.npz")
+        cache = os.path.join(cache_dir, f"{split}-w{data_mod.WINDOW}-causal.npz")
         if not os.path.exists(cache):
             errors[split] = f"missing {cache}"
             continue
         try:
-            windows, meta = load_split_windows(
+            windows, meta = data_mod.load_split_windows(
                 data_root or ".", manifest, split, cache_path=cache)
         except Exception as exc:  # fail closed with the reason
             errors[split] = str(exc)
@@ -105,14 +94,14 @@ def _load_identities(manifest, cache_dir, data_root):
 def build_campaign_manifest(manifest_path, cache_dir,
                             baseline_report_path, registered_seeds,
                             data_root=None, sampling_seed=0,
-                            candidate_archs=("flow", "transformer"),
+                            candidate_archs=None,
                             experiments=None):
     """Candidate campaign manifest from current approved inputs.
 
     The output is a candidate until approved and frozen
     unchanged. Preflight never generates its own anchors.
     """
-    manifest = load_manifest(manifest_path)
+    manifest = data_mod.load_manifest(manifest_path)
     identities, loaded, errors = _load_identities(
         manifest, cache_dir, data_root)
     if loaded != ["train", "val"]:
@@ -121,27 +110,28 @@ def build_campaign_manifest(manifest_path, cache_dir,
     with open(baseline_report_path, "rb") as fh:
         baseline_bytes = fh.read()
     baseline_sha = hashlib.sha256(baseline_bytes).hexdigest()
-    baseline_digest = report_digest(
-        loads_strict(baseline_bytes.decode()))
+    baseline_digest = campaign_mod.report_digest(
+        strict_json_mod.loads_strict(baseline_bytes.decode()))
     seeds = list(registered_seeds)
     if not seeds or len(set(seeds)) != len(seeds) or any(
-            not is_genuine_int(s) for s in seeds):
+            not campaign_mod.is_genuine_int(s) for s in seeds):
         raise ValueError(
             f"registered seed panel {seeds!r} must be non-empty "
             "unique genuine integers")
-    if not is_genuine_int(sampling_seed):
+    if not campaign_mod.is_genuine_int(sampling_seed):
         raise ValueError("sampling_seed must be a genuine integer")
-    archs = list(candidate_archs)
+    archs = list(campaign_mod.CANDIDATE_ARCHS
+                 if candidate_archs is None else candidate_archs)
     if experiments is None:
-        experiments = [default_experiment(arch, seed)
+        experiments = [campaign_mod.default_experiment(arch, seed)
                        for arch in archs for seed in seeds]
     campaign = {
-        "schema": CAMPAIGN_SCHEMA,
-        "protocol_hash": protocol_hash(),
-        "split_manifest_sha256": manifest_sha256(manifest),
-        "train_array_fingerprint": array_fingerprint(
+        "schema": campaign_mod.CAMPAIGN_SCHEMA,
+        "protocol_hash": campaign_mod.protocol_hash(),
+        "split_manifest_sha256": data_mod.manifest_sha256(manifest),
+        "train_array_fingerprint": campaign_mod.array_fingerprint(
             identities["train"]),
-        "val_array_fingerprint": array_fingerprint(
+        "val_array_fingerprint": campaign_mod.array_fingerprint(
             identities["val"]),
         "baseline_report_sha256": baseline_sha,
         "baseline_report_digest": baseline_digest,
@@ -150,15 +140,11 @@ def build_campaign_manifest(manifest_path, cache_dir,
         "candidate_archs": archs,
         "experiments": experiments,
     }
-    problems = campaign_problems(campaign)
+    problems = campaign_mod.campaign_problems(campaign)
     if problems:
         raise ValueError("candidate campaign manifest invalid: "
                          + "; ".join(problems))
     return campaign
-
-
-
-_campaign_problems = campaign_problems
 
 
 def _baseline_body_problems(report, val_identity):
@@ -167,12 +153,12 @@ def _baseline_body_problems(report, val_identity):
     results = report.get("results")
     if not isinstance(results, dict):
         return ["baseline report results missing"]
-    for symbol in REQUIRED_SYMBOLS:
+    for symbol in campaign_mod.REQUIRED_SYMBOLS:
         rows = results.get(symbol)
         if not isinstance(rows, dict):
             problems.append(f"baseline results[{symbol}] missing")
             continue
-        for method in REQUIRED_BASELINES:
+        for method in campaign_mod.REQUIRED_BASELINES:
             row = rows.get(method)
             if not isinstance(row, dict) or not row:
                 problems.append(
@@ -193,7 +179,7 @@ def _baseline_body_problems(report, val_identity):
                 problems.append(
                     f"baseline {symbol} {method} estimable flag "
                     "missing")
-            if row.get("metric_revision") != METRIC_REVISION:
+            if row.get("metric_revision") != metrics_mod.METRIC_REVISION:
                 problems.append(
                     f"baseline {symbol} {method} metric_revision "
                     f"is {row.get('metric_revision')!r}")
@@ -217,12 +203,12 @@ def run_preflight(manifest_path, cache_dir, campaign_manifest_path,
                        "detail": detail})
         return ok
 
-    manifest = load_manifest(manifest_path)
-    actual_manifest_hash = manifest_sha256(manifest)
+    manifest = data_mod.load_manifest(manifest_path)
+    actual_manifest_hash = data_mod.manifest_sha256(manifest)
     check("manifest_valid", True, f"sha256 {actual_manifest_hash}")
     with open(campaign_manifest_path) as fh:
-        campaign = loads_strict(fh.read())
-    problems = _campaign_problems(campaign)
+        campaign = strict_json_mod.loads_strict(fh.read())
+    problems = campaign_mod.campaign_problems(campaign)
     check("campaign_manifest_valid", not problems,
           "; ".join(problems) or
           "frozen campaign manifest carries protocol, manifest, "
@@ -230,8 +216,8 @@ def run_preflight(manifest_path, cache_dir, campaign_manifest_path,
     if problems:
         campaign = {}
     check("frozen_protocol_hash_matches",
-          protocol_hash() == campaign.get("protocol_hash"),
-          f"computed {protocol_hash()}, frozen "
+          campaign_mod.protocol_hash() == campaign.get("protocol_hash"),
+          f"computed {campaign_mod.protocol_hash()}, frozen "
           f"{campaign.get('protocol_hash')}; editing protocol "
           "constants changes the computed side only")
     check("frozen_manifest_hash_matches",
@@ -244,7 +230,7 @@ def run_preflight(manifest_path, cache_dir, campaign_manifest_path,
           f"registered training seeds "
           f"{campaign.get('registered_seeds')}")
     check("campaign_sampling_seed_and_configs_frozen",
-          is_genuine_int(campaign.get("sampling_seed"))
+          campaign_mod.is_genuine_int(campaign.get("sampling_seed"))
           and bool(campaign.get("experiments")),
           f"sampling seed {campaign.get('sampling_seed')}, "
           f"archs {campaign.get('candidate_archs')}, "
@@ -286,9 +272,9 @@ def run_preflight(manifest_path, cache_dir, campaign_manifest_path,
               f"{identity['windows_per_symbol']} windows, "
               "complete digest set and structure verified")
         check(f"{split}_required_symbol_set_matches",
-              identity["symbols"] == sorted(REQUIRED_SYMBOLS),
+              identity["symbols"] == sorted(campaign_mod.REQUIRED_SYMBOLS),
               f"symbols {identity['symbols']}, registered "
-              f"{list(REQUIRED_SYMBOLS)}")
+              f"{list(campaign_mod.REQUIRED_SYMBOLS)}")
         recon = identity.get("reconciliation") or {}
         recon_ok = all(
             isinstance(recon.get(s), dict)
@@ -304,7 +290,7 @@ def run_preflight(manifest_path, cache_dir, campaign_manifest_path,
               "retained plus exclusions equals potential windows "
               "and retained equals cached arrays, per symbol")
         check(f"{split}_array_fingerprint_matches_frozen",
-              array_fingerprint(identity)
+              campaign_mod.array_fingerprint(identity)
               == campaign.get(f"{split}_array_fingerprint"),
               "target values, ordered window ids, and "
               "conditioning bound to the frozen fingerprint; "
@@ -328,7 +314,7 @@ def run_preflight(manifest_path, cache_dir, campaign_manifest_path,
               baseline_sha == campaign.get("baseline_report_sha256"),
               f"expected {campaign.get('baseline_report_sha256')}, "
               f"actual {baseline_sha}")
-        report = loads_strict(baseline_bytes.decode())
+        report = strict_json_mod.loads_strict(baseline_bytes.decode())
         val_identity = identities.get("val", {})
         train_identity = identities.get("train", {})
         report_identity = report.get("identity") or {}
@@ -369,10 +355,10 @@ def run_preflight(manifest_path, cache_dir, campaign_manifest_path,
         "checks": checks,
         "identities": identities,
         "manifest_sha256": actual_manifest_hash,
-        "protocol_hash": protocol_hash(),
+        "protocol_hash": campaign_mod.protocol_hash(),
         "registered_seeds": campaign.get("registered_seeds"),
         "sampling_seed": campaign.get("sampling_seed"),
-        "campaign_hash": (campaign_hash(campaign)
+        "campaign_hash": (campaign_mod.campaign_hash(campaign)
                           if campaign else None),
         "environment": {"python": sys.version.split()[0],
                         "numpy": np.__version__,
@@ -417,8 +403,8 @@ def main(argv=None):
                 a.strip() for a in
                 args.candidate_archs.split(",") if a.strip()))
         with open(args.write_campaign_manifest, "w") as fh:
-            fh.write(dumps_strict(campaign, indent=2) + "\n")
-        print(dumps_strict(campaign, indent=2))
+            fh.write(strict_json_mod.dumps_strict(campaign, indent=2) + "\n")
+        print(strict_json_mod.dumps_strict(campaign, indent=2))
         return 0
     if not args.campaign_manifest:
         parser.error("--campaign-manifest is required; preflight "
@@ -426,7 +412,7 @@ def main(argv=None):
     report = run_preflight(
         args.manifest, args.cache_dir, args.campaign_manifest,
         args.baseline_report, data_root=args.data_root)
-    text = dumps_strict(report, indent=2)
+    text = strict_json_mod.dumps_strict(report, indent=2)
     if args.out:
         with open(args.out, "w") as fh:
             fh.write(text + "\n")

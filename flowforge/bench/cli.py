@@ -32,73 +32,34 @@ import time
 
 import numpy as np
 
-from .baselines import (GaussianVARBaseline, causal_persistence_windows,
-                        causal_retrieval_windows, chunk_copy_windows,
-                        oracle_first_target_state_persistence_windows,
-                        oracle_regime_chunk_copy_windows)
-from .data import (EXTRACTION_REVISION, FEATURE_NAMES, HISTORY,
-                   REGIME_NAMES, WINDOW, array_digest, load_manifest,
-                   load_split_windows, manifest_sha256,
-                   ordered_ids_hash, split_sessions, window_ids)
-from .campaign import (
-    GENERATED_SIDECAR_SCHEMA, LEDGER_SCHEMA,
-    SIDECAR_REQUIRED_FIELDS, append_ledger, array_fingerprint,
-    campaign_hash, campaign_problems, export_receipt_digest,
-    is_genuine_int, is_hex64, load_campaign,
-    load_selection, protocol_hash, registered_experiment,
-    report_digest, selection_digest, selection_problems,
-    verify_export_receipt)
-from .metrics import METRIC_REVISION, projection_report, score_windows
-from .strict_json import dump_strict, loads_strict
-
-BASELINE_CONDITIONING = {
-    "persistence": (
-        "causal: last observable historical book state held frozen, "
-        "flow features at no-change values; auxiliary sanity "
-        "control, not information-parity rival"),
-    "chunk_copy": "unconditional, train windows only",
-    "causal_regime_retrieval": (
-        "causal regime vector from the 60 seconds strictly before "
-        "each target window; candidate keys are causal train "
-        "history summaries, same symbol, exact nearest neighbor; "
-        "primary gate comparator"),
-    "causal_regime_retrieval_k8": (
-        "same causal conditioning, uniform draw among the eight "
-        "nearest train candidates, seeded; secondary comparator"),
-    "oracle_regime_chunk_copy_diagnostic": (
-        "DIAGNOSTIC ONLY, retired oracle conditioning on the target "
-        "window's own regime summary; never part of the gate"),
-    "oracle_first_target_state_persistence_diagnostic": (
-        "DIAGNOSTIC ONLY, retired persistence reading the first "
-        "target second; never part of the gate"),
-    "gaussian_var": "unconditional VAR(1), train windows only, raw",
-    "gaussian_var_projected_diagnostic": (
-        "DIAGNOSTIC ONLY, VAR output after the neural generators' "
-        "physical projection, for validity asymmetry accounting"),
-}
+from . import baselines as baselines_mod
+from . import data as data_mod
+from . import campaign as campaign_mod
+from . import metrics as metrics_mod
+from . import strict_json as strict_json_mod
 
 
 def _identity(manifest, split, meta, windows, max_per_symbol=None):
-    rows = split_sessions(manifest, split,
+    rows = data_mod.split_sessions(manifest, split,
                           max_per_symbol=max_per_symbol)
     session_names = [r["session"] for r in rows]
     ids_hash, conditioning_hash, target_hash = {}, {}, {}
     for symbol in sorted(windows):
         wm = meta["window_meta"][symbol]
         sessions = [session_names[i] for i in wm["session_idx"]]
-        ids_hash[symbol] = ordered_ids_hash(window_ids(
+        ids_hash[symbol] = data_mod.ordered_ids_hash(data_mod.window_ids(
             symbol, sessions, wm["segment_ids"], wm["target_start_ms"]))
-        conditioning_hash[symbol] = array_digest(
+        conditioning_hash[symbol] = data_mod.array_digest(
             meta["regimes"][symbol])
         # Bind the actual target values, not only their ids and
         # conditioning: changing targets while preserving window
         # identities and regimes changes this hash.
-        target_hash[symbol] = array_digest(windows[symbol])
+        target_hash[symbol] = data_mod.array_digest(windows[symbol])
     return {
-        "manifest_sha256": manifest_sha256(manifest),
+        "manifest_sha256": data_mod.manifest_sha256(manifest),
         "split": split,
-        "metric_revision": METRIC_REVISION,
-        "extraction_revision": EXTRACTION_REVISION,
+        "metric_revision": metrics_mod.METRIC_REVISION,
+        "extraction_revision": data_mod.EXTRACTION_REVISION,
         "symbols": sorted(windows),
         "ordered_window_ids_hash": ids_hash,
         "conditioning_hash": conditioning_hash,
@@ -121,19 +82,19 @@ def _validate_official_sidecar(sidecar, identity, real_by_symbol,
     problems = []
     if not isinstance(sidecar, dict):
         return ["sidecar is not a JSON object"]
-    for field in SIDECAR_REQUIRED_FIELDS:
+    for field in campaign_mod.SIDECAR_REQUIRED_FIELDS:
         if field not in sidecar:
             problems.append(f"sidecar missing required field {field}")
-    extra = sorted(set(sidecar) - set(SIDECAR_REQUIRED_FIELDS))
+    extra = sorted(set(sidecar) - set(campaign_mod.SIDECAR_REQUIRED_FIELDS))
     if extra:
         problems.append(f"sidecar has unknown fields {extra}; "
                         "the scorer schema is exact")
     if problems:
         return problems
-    if sidecar["schema"] != GENERATED_SIDECAR_SCHEMA:
+    if sidecar["schema"] != campaign_mod.GENERATED_SIDECAR_SCHEMA:
         problems.append(
             f"sidecar schema {sidecar['schema']!r} is not "
-            f"{GENERATED_SIDECAR_SCHEMA!r}")
+            f"{campaign_mod.GENERATED_SIDECAR_SCHEMA!r}")
     if sidecar["fixture"] is not False:
         problems.append("fixture exports cannot be scored officially")
     if sidecar["tiled_conditioning"] is not False:
@@ -162,11 +123,11 @@ def _validate_official_sidecar(sidecar, identity, real_by_symbol,
         problems.append(
             "training_manifest_sha256 mismatch; the checkpoint "
             "was not trained under the scored manifest")
-    if sidecar["arch"] not in ("flow", "transformer"):
+    if sidecar["arch"] not in campaign_mod.CANDIDATE_ARCHS:
         problems.append(
             f"sidecar arch {sidecar['arch']!r} is not a registered "
             "architecture")
-    if not is_genuine_int(sidecar["training_seed"]):
+    if not campaign_mod.is_genuine_int(sidecar["training_seed"]):
         problems.append("training_seed missing or not a genuine "
                         "integer")
     if sidecar["condition_source"] != identity["split"]:
@@ -175,35 +136,35 @@ def _validate_official_sidecar(sidecar, identity, real_by_symbol,
             f"not the scored split {identity['split']!r}")
     if sidecar["manifest_sha256"] != identity["manifest_sha256"]:
         problems.append("manifest_sha256 mismatch")
-    if sidecar["metric_revision"] != METRIC_REVISION:
+    if sidecar["metric_revision"] != metrics_mod.METRIC_REVISION:
         problems.append(
             f"sidecar metric_revision "
-            f"{sidecar['metric_revision']!r} is not {METRIC_REVISION!r}")
-    if sidecar["extraction_revision"] != EXTRACTION_REVISION:
+            f"{sidecar['metric_revision']!r} is not {metrics_mod.METRIC_REVISION!r}")
+    if sidecar["extraction_revision"] != data_mod.EXTRACTION_REVISION:
         problems.append(
             f"sidecar extraction_revision "
             f"{sidecar['extraction_revision']!r} is not "
-            f"{EXTRACTION_REVISION!r}")
+            f"{data_mod.EXTRACTION_REVISION!r}")
     for field in ("checkpoint_sha256", "generator_config_hash",
                   "config_hash", "campaign_hash",
                   "selection_digest"):
-        if not is_hex64(sidecar[field]):
+        if not campaign_mod.is_hex64(sidecar[field]):
             problems.append(f"{field} missing or malformed")
-    if not is_genuine_int(sidecar["checkpoint_step"]) \
+    if not campaign_mod.is_genuine_int(sidecar["checkpoint_step"]) \
             or sidecar["checkpoint_step"] < 0:
         problems.append("checkpoint_step missing or malformed")
     for field in ("experiment_id", "attempt_id", "lineage_id"):
         if not isinstance(sidecar[field], str) or not sidecar[field]:
             problems.append(f"{field} missing or empty")
-    if not is_genuine_int(sidecar["sampling_seed"]):
+    if not campaign_mod.is_genuine_int(sidecar["sampling_seed"]):
         problems.append("sampling_seed missing or not a genuine "
                         "integer")
-    if not is_genuine_int(sidecar["gen_steps"]) \
+    if not campaign_mod.is_genuine_int(sidecar["gen_steps"]) \
             or sidecar["gen_steps"] <= 0:
         problems.append("gen_steps missing or malformed")
     fingerprint = sidecar["data_fingerprint"]
     if not isinstance(fingerprint, dict) or any(
-            not is_hex64(fingerprint.get(k))
+            not campaign_mod.is_hex64(fingerprint.get(k))
             for k in ("train", "val", "normalizer")):
         problems.append("data_fingerprint must bind train, val, "
                         "and normalizer SHA-256 values")
@@ -245,10 +206,10 @@ def _validate_official_sidecar(sidecar, identity, real_by_symbol,
                     f"{real_by_symbol[symbol].shape}")
             digest = sidecar["array_digests"].get(symbol) \
                 if isinstance(sidecar["array_digests"], dict) else None
-            if not is_hex64(digest):
+            if not campaign_mod.is_hex64(digest):
                 problems.append(
                     f"{symbol} array digest missing or malformed")
-            elif digest != array_digest(gen):
+            elif digest != data_mod.array_digest(gen):
                 problems.append(
                     f"{symbol} generated array digest mismatch; "
                     "the arrays were reordered or modified after "
@@ -264,7 +225,7 @@ def _selection_vs_sidecar_problems(selection, sidecar):
     disagrees with the selection artifact written from the
     training summary and registry.
     """
-    problems = selection_problems(selection)
+    problems = campaign_mod.selection_problems(selection)
     pairs = (
         ("experiment_id", sidecar.get("experiment_id")),
         ("attempt_id", sidecar.get("attempt_id")),
@@ -286,7 +247,7 @@ def _selection_vs_sidecar_problems(selection, sidecar):
                  "the export sidecar"
                  for field, value in pairs
                  if selection.get(field) != value]
-    if sidecar.get("selection_digest") != selection_digest(selection):
+    if sidecar.get("selection_digest") != campaign_mod.selection_digest(selection):
         problems.append("sidecar selection_digest does not match "
                         "the selection artifact beside the export")
     return problems
@@ -301,38 +262,38 @@ def _campaign_admission_problems(campaign, manifest, identity,
     report here either: scorer and preflight derive admission
     from the same campaign manifest.
     """
-    problems = campaign_problems(campaign)
-    if protocol_hash() != campaign["protocol_hash"]:
+    problems = campaign_mod.campaign_problems(campaign)
+    if campaign_mod.protocol_hash() != campaign["protocol_hash"]:
         problems.append(
             "live protocol hash does not match the approved "
             "campaign; decision constants or comparison rules "
             "changed after approval")
-    if manifest_sha256(manifest) \
+    if data_mod.manifest_sha256(manifest) \
             != campaign["split_manifest_sha256"]:
         problems.append("split manifest does not match the "
                         "approved campaign")
-    if array_fingerprint(identity) \
+    if campaign_mod.array_fingerprint(identity) \
             != campaign["val_array_fingerprint"]:
         problems.append(
             "validation cache fingerprint does not match the "
             "approved campaign; this cache would fail preflight")
-    if array_fingerprint(train_identity) \
+    if campaign_mod.array_fingerprint(train_identity) \
             != campaign["train_array_fingerprint"]:
         problems.append(
             "training cache fingerprint does not match the "
             "approved campaign; this cache would fail preflight")
-    if sidecar.get("campaign_hash") != campaign_hash(campaign):
+    if sidecar.get("campaign_hash") != campaign_mod.campaign_hash(campaign):
         problems.append("sidecar campaign_hash does not match "
                         "the approved campaign manifest")
     if sidecar.get("sampling_seed") != campaign["sampling_seed"] \
-            or not is_genuine_int(sidecar.get("sampling_seed")):
+            or not campaign_mod.is_genuine_int(sidecar.get("sampling_seed")):
         problems.append(
             "sidecar sampling_seed is not the campaign "
             "sampling seed")
-    registered = registered_experiment(
+    registered = campaign_mod.registered_experiment(
         campaign, sidecar.get("arch"),
         sidecar.get("training_seed")) \
-        if is_genuine_int(sidecar.get("training_seed")) else None
+        if campaign_mod.is_genuine_int(sidecar.get("training_seed")) else None
     if registered is None:
         problems.append(
             "no registered campaign experiment for this "
@@ -352,7 +313,6 @@ def _campaign_admission_problems(campaign, manifest, identity,
     return problems
 
 
-
 def _score_synthetic(real_by_symbol, real_meta, identity,
                      synthetic_npz, official, campaign=None,
                      train_identity=None, manifest=None,
@@ -362,7 +322,7 @@ def _score_synthetic(real_by_symbol, real_meta, identity,
     receipt_digest_value = None
     if os.path.exists(sidecar_path):
         with open(sidecar_path) as fh:
-            sidecar = loads_strict(fh.read())
+            sidecar = strict_json_mod.loads_strict(fh.read())
     with np.load(synthetic_npz) as blob:
         if official:
             if sidecar is None:
@@ -380,7 +340,7 @@ def _score_synthetic(real_by_symbol, real_meta, identity,
                     "the export")
             else:
                 try:
-                    selection = load_selection(selection_path)
+                    selection = campaign_mod.load_selection(selection_path)
                     problems += _selection_vs_sidecar_problems(
                         selection, sidecar)
                 except ValueError as exc:
@@ -400,12 +360,12 @@ def _score_synthetic(real_by_symbol, real_meta, identity,
                     "retaining the export receipt "
                     "(--export-registry)")
             else:
-                receipt, receipt_problems = verify_export_receipt(
+                receipt, receipt_problems = campaign_mod.verify_export_receipt(
                     export_registry_path, sidecar)
                 problems += receipt_problems
                 if receipt is not None and not receipt_problems:
                     receipt_digest_value = \
-                        export_receipt_digest(receipt)
+                        campaign_mod.export_receipt_digest(receipt)
             if problems:
                 raise ValueError(
                     "official scoring rejected: "
@@ -420,7 +380,7 @@ def _score_synthetic(real_by_symbol, real_meta, identity,
                     f"official scoring needs one generated window "
                     f"per real window; {symbol} has {len(gen)} "
                     f"generated vs {len(real)} real")
-            results[symbol] = {"synthetic": score_windows(real, gen)}
+            results[symbol] = {"synthetic": metrics_mod.score_windows(real, gen)}
     return results, sidecar, receipt_digest_value
 
 
@@ -433,7 +393,7 @@ def _check_test_authorization(manifest, split, authorization_path):
     gate governs this command only; it cannot establish historical
     non-access, which needs an access policy and logs.
     """
-    if split != "test":
+    if split != campaign_mod.TEST_SPLIT:
         return None
     if not authorization_path:
         raise ValueError(
@@ -442,13 +402,13 @@ def _check_test_authorization(manifest, split, authorization_path):
             "(--confirmation-authorization) naming the manifest "
             "hash and protocol revisions")
     with open(authorization_path) as fh:
-        auth = loads_strict(fh.read())
+        auth = strict_json_mod.loads_strict(fh.read())
     expected = {
         "authorization": "flowforge-depth-confirmation-v1",
-        "split": "test",
-        "manifest_sha256": manifest_sha256(manifest),
-        "metric_revision": METRIC_REVISION,
-        "extraction_revision": EXTRACTION_REVISION,
+        "split": campaign_mod.TEST_SPLIT,
+        "manifest_sha256": data_mod.manifest_sha256(manifest),
+        "metric_revision": metrics_mod.METRIC_REVISION,
+        "extraction_revision": data_mod.EXTRACTION_REVISION,
     }
     problems = [f"{k}: {auth.get(k)!r} != {v!r}"
                 for k, v in expected.items() if auth.get(k) != v]
@@ -459,14 +419,15 @@ def _check_test_authorization(manifest, split, authorization_path):
     return auth
 
 
-def run_benchmark(data_root, manifest_path, split="val", seed=0, jobs=1,
+def run_benchmark(data_root, manifest_path, split=None, seed=0, jobs=1,
                   cache_dir=None, max_per_symbol=None,
                   synthetic_npz=None, official=False,
                   confirmation_authorization=None,
                   campaign_manifest_path=None,
                   evidence_ledger_path=None,
                   export_registry_path=None):
-    manifest = load_manifest(manifest_path)
+    split = campaign_mod.EXPECTED_SPLIT if split is None else split
+    manifest = data_mod.load_manifest(manifest_path)
     authorization = _check_test_authorization(
         manifest, split, confirmation_authorization)
     started = time.time()
@@ -476,12 +437,12 @@ def run_benchmark(data_root, manifest_path, split="val", seed=0, jobs=1,
         if cache_dir:
             suffix = f"-max{max_per_symbol}" if max_per_symbol else ""
             cache = os.path.join(cache_dir,
-                                 f"{name}{suffix}-w{WINDOW}-causal.npz")
-        return load_split_windows(data_root, manifest, name, jobs=jobs,
+                                 f"{name}{suffix}-w{data_mod.WINDOW}-causal.npz")
+        return data_mod.load_split_windows(data_root, manifest, name, jobs=jobs,
                                   max_per_symbol=max_per_symbol,
                                   cache_path=cache)
 
-    if not is_genuine_int(seed):
+    if not campaign_mod.is_genuine_int(seed):
         raise ValueError("benchmark seed must be a genuine "
                          "integer")
     campaign = None
@@ -490,7 +451,7 @@ def run_benchmark(data_root, manifest_path, split="val", seed=0, jobs=1,
             raise ValueError(
                 "official scoring requires a synthetic export; "
                 "baselines are never official candidate evidence")
-        if split != "val":
+        if split != campaign_mod.EXPECTED_SPLIT:
             raise ValueError(
                 "official candidate scoring is registered on "
                 "the validation split only")
@@ -504,7 +465,7 @@ def run_benchmark(data_root, manifest_path, split="val", seed=0, jobs=1,
                 "receipt (--export-registry); admission is "
                 "derived from the campaign and retained "
                 "records, not caller arguments")
-        campaign = load_campaign(campaign_manifest_path)
+        campaign = campaign_mod.load_campaign(campaign_manifest_path)
     real_by_symbol, real_meta = load(split)
     identity = _identity(manifest, split, real_meta, real_by_symbol,
                          max_per_symbol)
@@ -528,7 +489,7 @@ def run_benchmark(data_root, manifest_path, split="val", seed=0, jobs=1,
             # sidecar, never a caller-supplied default.
             seed = sidecar["sampling_seed"]
     else:
-        from ..depth_models.data import physical_projection
+        from ..depth_models import data as depth_data_mod
         train_by_symbol, train_meta = load("train")
         train_identity = _identity(manifest, "train", train_meta,
                                    train_by_symbol, max_per_symbol)
@@ -538,29 +499,36 @@ def run_benchmark(data_root, manifest_path, split="val", seed=0, jobs=1,
             train_regimes = train_meta["regimes"][symbol]
             query_regimes = real_meta["regimes"][symbol]
             n, steps = len(real), real.shape[1]
-            var_raw = GaussianVARBaseline().fit(train).generate(
+            var_raw = baselines_mod.GaussianVARBaseline().fit(train).generate(
                 n, steps, seed)
-            var_projected = physical_projection(var_raw)
+            var_projected = depth_data_mod.physical_projection(var_raw)
             generated = {
-                "persistence": causal_persistence_windows(
-                    real_meta["last_history_state"][symbol], steps),
-                "chunk_copy": chunk_copy_windows(train, n, seed)[0],
-                "causal_regime_retrieval": causal_retrieval_windows(
-                    train, train_regimes, query_regimes, seed)[0],
-                "causal_regime_retrieval_k8": causal_retrieval_windows(
-                    train, train_regimes, query_regimes, seed, k=8)[0],
+                campaign_mod.AUXILIARY_BASELINE:
+                    baselines_mod.causal_persistence_windows(
+                        real_meta["last_history_state"][symbol],
+                        steps),
+                campaign_mod.CHUNK_COPY_BASELINE:
+                    baselines_mod.chunk_copy_windows(train, n, seed)[0],
+                campaign_mod.PRIMARY_RETRIEVAL:
+                    baselines_mod.causal_retrieval_windows(
+                        train, train_regimes, query_regimes,
+                        seed)[0],
+                campaign_mod.SECONDARY_RETRIEVAL:
+                    baselines_mod.causal_retrieval_windows(
+                        train, train_regimes, query_regimes,
+                        seed, k=8)[0],
                 "oracle_regime_chunk_copy_diagnostic":
-                    oracle_regime_chunk_copy_windows(
+                    baselines_mod.oracle_regime_chunk_copy_windows(
                         train, real, seed)[0],
                 "oracle_first_target_state_persistence_diagnostic":
-                    oracle_first_target_state_persistence_windows(real),
+                    baselines_mod.oracle_first_target_state_persistence_windows(real),
                 "gaussian_var": var_raw,
                 "gaussian_var_projected_diagnostic": var_projected,
             }
-            results[symbol] = {name: score_windows(real, gen)
+            results[symbol] = {name: metrics_mod.score_windows(real, gen)
                                for name, gen in generated.items()}
             results[symbol]["gaussian_var"]["detail"][
-                "projection_report"] = projection_report(
+                "projection_report"] = metrics_mod.projection_report(
                     var_raw, var_projected)
         scoring_mode = "baselines"
     identity = {**identity, "scoring_mode": scoring_mode}
@@ -572,25 +540,25 @@ def run_benchmark(data_root, manifest_path, split="val", seed=0, jobs=1,
         "confirmation_authorization": authorization,
         "protocol": "causal conditioning plus Dec 24 2026 audit "
                     "fixes; docs/depth-causal-correction.md",
-        "metric_revision": METRIC_REVISION,
-        "extraction_revision": EXTRACTION_REVISION,
+        "metric_revision": metrics_mod.METRIC_REVISION,
+        "extraction_revision": data_mod.EXTRACTION_REVISION,
         "scoring_mode": scoring_mode,
         "identity": identity,
         "train_identity": train_identity,
-        "history_steps": HISTORY,
-        "regime_features": list(REGIME_NAMES),
+        "history_steps": data_mod.HISTORY,
+        "regime_features": list(data_mod.REGIME_NAMES),
         "excluded_windows_no_clean_history": real_meta.get("excluded"),
         "reconciliation": real_meta.get("reconciliation"),
         "split": split,
         "seed": seed,
-        "window_steps": WINDOW,
+        "window_steps": data_mod.WINDOW,
         "step_seconds": 1,
-        "features": list(FEATURE_NAMES),
+        "features": list(data_mod.FEATURE_NAMES),
         "manifest_rule": manifest.get("rule"),
-        "conditioning": BASELINE_CONDITIONING,
+        "conditioning": dict(campaign_mod.BASELINE_CONDITIONING),
         "synthetic_sidecar": sidecar,
         "export_receipt_digest": receipt_digest_value,
-        "campaign_hash": (campaign_hash(campaign)
+        "campaign_hash": (campaign_mod.campaign_hash(campaign)
                           if campaign is not None else None),
         "results": results,
         "runtime_seconds": round(time.time() - started, 2),
@@ -600,10 +568,10 @@ def run_benchmark(data_root, manifest_path, split="val", seed=0, jobs=1,
         # campaign evidence ledger before returning it. The
         # gate verifies this digest; an edited report or a
         # second report for the same run cannot be admitted.
-        append_ledger(evidence_ledger_path, {
-            "schema": LEDGER_SCHEMA,
+        campaign_mod.append_ledger(evidence_ledger_path, {
+            "schema": campaign_mod.LEDGER_SCHEMA,
             "campaign_hash": report["campaign_hash"],
-            "report_digest": report_digest(report),
+            "report_digest": campaign_mod.report_digest(report),
             "export_receipt_digest": receipt_digest_value,
             "experiment_id": sidecar["experiment_id"],
             "attempt_id": sidecar["attempt_id"],
@@ -653,13 +621,16 @@ def leaderboard_markdown(report):
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
     if argv and argv[0] == "preflight":
-        from .preflight import main as preflight_main
-        return preflight_main(argv[1:])
+        from . import preflight as preflight_mod
+        return preflight_mod.main(argv[1:])
     parser = argparse.ArgumentParser(prog="flowforge.bench")
     parser.add_argument("--data-root", required=True)
     parser.add_argument("--manifest", required=True)
-    parser.add_argument("--split", default="val",
-                        choices=["train", "val", "test"])
+    parser.add_argument("--split",
+                        default=campaign_mod.EXPECTED_SPLIT,
+                        choices=[campaign_mod.TRAIN_SPLIT,
+                                 campaign_mod.EXPECTED_SPLIT,
+                                 campaign_mod.TEST_SPLIT])
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--jobs", type=int, default=1)
     parser.add_argument("--cache-dir")
@@ -695,7 +666,7 @@ def main(argv=None):
         export_registry_path=args.export_registry)
     if args.out:
         with open(args.out, "w") as fh:
-            dump_strict(report, fh, indent=2)
+            strict_json_mod.dump_strict(report, fh, indent=2)
             fh.write("\n")
     table = leaderboard_markdown(report)
     if args.md:

@@ -22,10 +22,8 @@ import torch.nn as nn
 import torch.nn.functional as F
 from torch.utils.checkpoint import checkpoint as grad_checkpoint
 
-from ..bench.data import N_FEATURES, WINDOW
-
-N_SYMBOLS = 2
-REGIME_DIM = 4
+from ..bench import campaign as campaign_mod
+from ..bench import data as bench_data_mod
 
 
 def _time_embedding(t, dim):
@@ -60,23 +58,27 @@ class FlowMatchingGenerator(nn.Module):
 
     arch = "flow"
 
-    def __init__(self, channels=256, blocks=8, cond_dim=128,
+    def __init__(self, channels=None, blocks=None, cond_dim=None,
                  grad_checkpointing=False):
         super().__init__()
+        defaults = campaign_mod.DEFAULT_MODEL_CONFIGS[self.arch]
+        channels = defaults["channels"] if channels is None else channels
+        blocks = defaults["blocks"] if blocks is None else blocks
+        cond_dim = defaults["cond_dim"] if cond_dim is None else cond_dim
         self.channels = channels
         self.blocks_n = blocks
         self.cond_dim = cond_dim
         self.grad_checkpointing = grad_checkpointing
-        self.in_proj = nn.Conv1d(N_FEATURES, channels, 1)
-        self.symbol_emb = nn.Embedding(N_SYMBOLS, cond_dim)
+        self.in_proj = nn.Conv1d(bench_data_mod.N_FEATURES, channels, 1)
+        self.symbol_emb = nn.Embedding(len(campaign_mod.REQUIRED_SYMBOLS), cond_dim)
         self.cond_mlp = nn.Sequential(
-            nn.Linear(cond_dim + REGIME_DIM + cond_dim, cond_dim),
+            nn.Linear(cond_dim + len(bench_data_mod.REGIME_NAMES) + cond_dim, cond_dim),
             nn.SiLU(), nn.Linear(cond_dim, cond_dim))
         self.blocks = nn.ModuleList(
             _FiLMBlock(channels, cond_dim, dilation=2 ** (i % 4))
             for i in range(blocks))
         self.out_norm = nn.GroupNorm(8, channels)
-        self.out_proj = nn.Conv1d(channels, N_FEATURES, 1)
+        self.out_proj = nn.Conv1d(channels, bench_data_mod.N_FEATURES, 1)
 
     def config(self):
         return {"arch": self.arch, "channels": self.channels,
@@ -105,7 +107,7 @@ class FlowMatchingGenerator(nn.Module):
     @torch.no_grad()
     def generate(self, symbol_id, regime, steps=20, generator=None):
         n = regime.shape[0]
-        x = torch.randn(n, WINDOW, N_FEATURES, device=regime.device,
+        x = torch.randn(n, bench_data_mod.WINDOW, bench_data_mod.N_FEATURES, device=regime.device,
                         generator=generator)
         dt = 1.0 / steps
         for i in range(steps):
@@ -119,18 +121,23 @@ class TransformerGenerator(nn.Module):
 
     arch = "transformer"
 
-    def __init__(self, d_model=256, layers=6, heads=8, cond_dim=128,
-                 grad_checkpointing=False):
+    def __init__(self, d_model=None, layers=None, heads=None,
+                 cond_dim=None, grad_checkpointing=False):
         super().__init__()
+        defaults = campaign_mod.DEFAULT_MODEL_CONFIGS[self.arch]
+        d_model = defaults["d_model"] if d_model is None else d_model
+        layers = defaults["layers"] if layers is None else layers
+        heads = defaults["heads"] if heads is None else heads
+        cond_dim = defaults["cond_dim"] if cond_dim is None else cond_dim
         self.d_model = d_model
         self.layers_n = layers
         self.heads = heads
         self.cond_dim = cond_dim
         self.grad_checkpointing = grad_checkpointing
-        self.in_proj = nn.Linear(N_FEATURES, d_model)
-        self.pos_emb = nn.Embedding(WINDOW + 1, d_model)
-        self.symbol_emb = nn.Embedding(N_SYMBOLS, d_model)
-        self.regime_proj = nn.Linear(REGIME_DIM, d_model)
+        self.in_proj = nn.Linear(bench_data_mod.N_FEATURES, d_model)
+        self.pos_emb = nn.Embedding(bench_data_mod.WINDOW + 1, d_model)
+        self.symbol_emb = nn.Embedding(len(campaign_mod.REQUIRED_SYMBOLS), d_model)
+        self.regime_proj = nn.Linear(len(bench_data_mod.REGIME_NAMES), d_model)
         self.start = nn.Parameter(torch.zeros(1, 1, d_model))
         layer = nn.TransformerEncoderLayer(
             d_model=d_model, nhead=heads, dim_feedforward=d_model * 4,
@@ -138,8 +145,8 @@ class TransformerGenerator(nn.Module):
         self.encoder = nn.TransformerEncoder(
             layer, num_layers=layers, enable_nested_tensor=False)
         self.out_norm = nn.LayerNorm(d_model)
-        self.mean_head = nn.Linear(d_model, N_FEATURES)
-        self.logscale_head = nn.Linear(d_model, N_FEATURES)
+        self.mean_head = nn.Linear(d_model, bench_data_mod.N_FEATURES)
+        self.logscale_head = nn.Linear(d_model, bench_data_mod.N_FEATURES)
 
     def config(self):
         return {"arch": self.arch, "d_model": self.d_model,
@@ -179,9 +186,9 @@ class TransformerGenerator(nn.Module):
         device = regime.device
         tokens = self.start.expand(n, 1, self.d_model).clone()
         out = []
-        for _ in range(WINDOW):
+        for _ in range(bench_data_mod.WINDOW):
             mean, logscale = self._encode(tokens, symbol_id, regime)
-            noise = torch.randn(n, N_FEATURES, device=device,
+            noise = torch.randn(n, bench_data_mod.N_FEATURES, device=device,
                                 generator=generator)
             step = mean[:, -1] + temperature * torch.exp(
                 logscale[:, -1]) * noise
@@ -191,22 +198,17 @@ class TransformerGenerator(nn.Module):
 
 
 def build_model(arch, grad_checkpointing=False, **overrides):
-    if arch == "flow":
-        cfg = {"channels": 256, "blocks": 8, "cond_dim": 128}
-        unknown = sorted(set(overrides) - set(cfg))
-        if unknown:
-            raise ValueError(
-                f"unknown flow model overrides {unknown}")
-        cfg.update(overrides)
-        return FlowMatchingGenerator(
-            grad_checkpointing=grad_checkpointing, **cfg)
-    if arch == "transformer":
-        cfg = {"d_model": 256, "layers": 6, "heads": 8, "cond_dim": 128}
-        unknown = sorted(set(overrides) - set(cfg))
-        if unknown:
-            raise ValueError(
-                f"unknown transformer model overrides {unknown}")
-        cfg.update(overrides)
-        return TransformerGenerator(
-            grad_checkpointing=grad_checkpointing, **cfg)
-    raise ValueError(f"unknown arch {arch!r}; use flow or transformer")
+    if arch not in campaign_mod.CANDIDATE_ARCHS:
+        raise ValueError(
+            f"unknown arch {arch!r}; use "
+            f"{' or '.join(campaign_mod.CANDIDATE_ARCHS)}")
+    cfg = {k: v for k, v in
+           campaign_mod.DEFAULT_MODEL_CONFIGS[arch].items()
+           if k != "arch"}
+    unknown = sorted(set(overrides) - set(cfg))
+    if unknown:
+        raise ValueError(f"unknown {arch} model overrides {unknown}")
+    cfg.update(overrides)
+    cls = (FlowMatchingGenerator if arch == FlowMatchingGenerator.arch
+           else TransformerGenerator)
+    return cls(grad_checkpointing=grad_checkpointing, **cfg)

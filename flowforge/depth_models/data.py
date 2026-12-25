@@ -21,18 +21,12 @@ import os
 
 import numpy as np
 
-from ..bench.data import (EXTRACTION_REVISION, FEATURE_NAMES,
-                          REGIME_NAMES, WINDOW, array_digest,
-                          canonical_json_sha256, load_manifest,
-                          load_split_windows, manifest_sha256,
-                          ordered_ids_hash, regime_summary,
-                          split_sessions, validate_cache_blob,
-                          window_ids)
+from ..bench import campaign as campaign_mod
+from ..bench import data as bench_data_mod
 
-SYMBOLS = ("BTCUSDT", "ETHUSDT")
-__all__ = ["SYMBOLS", "REGIME_NAMES", "regime_summary", "Normalizer",
-           "physical_projection", "load_train_val", "fixture_windows",
-           "WindowBatcher", "split_windows", "split_regimes"]
+__all__ = ["Normalizer", "physical_projection", "load_train_val",
+           "fixture_windows", "WindowBatcher", "split_windows",
+           "split_regimes"]
 
 
 def split_windows(split):
@@ -57,13 +51,13 @@ def split_fingerprint(split):
         entry = split[symbol]
         ids_hash = entry.get("ordered_window_ids_hash")
         if "window_ids" in entry:
-            recomputed = ordered_ids_hash(entry["window_ids"])
+            recomputed = bench_data_mod.ordered_ids_hash(entry["window_ids"])
             if ids_hash is not None and ids_hash != recomputed:
                 raise ValueError(
                     f"{symbol} stored ordered_window_ids_hash "
                     "does not match its actual window ids")
             ids_hash = recomputed
-        conditioning = array_digest(entry["regimes"])
+        conditioning = bench_data_mod.array_digest(entry["regimes"])
         stored_conditioning = entry.get("conditioning_hash")
         if stored_conditioning is not None \
                 and stored_conditioning != conditioning:
@@ -71,13 +65,13 @@ def split_fingerprint(split):
                 f"{symbol} stored conditioning_hash does not "
                 "match its actual regime array")
         payload[symbol] = {
-            "windows": array_digest(entry["windows"]),
+            "windows": bench_data_mod.array_digest(entry["windows"]),
             "regimes": conditioning,
             "provenance_manifest_sha256": entry.get(
                 "provenance", {}).get("manifest_sha256"),
             "ordered_window_ids_hash": ids_hash,
         }
-    return canonical_json_sha256(payload)
+    return bench_data_mod.canonical_json_sha256(payload)
 
 
 def split_ancestry(train_split, val_split):
@@ -135,7 +129,7 @@ def split_ancestry(train_split, val_split):
 
 
 def normalizer_fingerprint(normalizer):
-    return canonical_json_sha256(normalizer.to_dict())
+    return bench_data_mod.canonical_json_sha256(normalizer.to_dict())
 
 
 class Normalizer:
@@ -190,7 +184,7 @@ def physical_projection(windows):
     every evaluation, never fitted to validation or test.
     """
     w = np.array(windows, dtype=np.float64, copy=True)
-    idx = {name: i for i, name in enumerate(FEATURE_NAMES)}
+    idx = {name: i for i, name in enumerate(bench_data_mod.FEATURE_NAMES)}
     w[:, :, idx["spread_bps"]] = np.abs(w[:, :, idx["spread_bps"]]) + 1e-4
     for name in ("imbalance5", "imbalance20", "signed_volume_ratio"):
         w[:, :, idx[name]] = np.clip(w[:, :, idx[name]], -1.0, 1.0)
@@ -202,41 +196,41 @@ def physical_projection(windows):
 
 
 def _check(split_data, split):
-    if sorted(split_data) != sorted(SYMBOLS):
+    if sorted(split_data) != sorted(campaign_mod.REQUIRED_SYMBOLS):
         raise ValueError(
             f"{split} symbols {sorted(split_data)} are not exactly "
-            f"the registered {list(SYMBOLS)}; a missing asset "
+            f"the registered {list(campaign_mod.REQUIRED_SYMBOLS)}; a missing asset "
             "cannot enter training or selection")
     for symbol, entry in split_data.items():
         w, r = entry["windows"], entry["regimes"]
-        if w.ndim != 3 or w.shape[1] != WINDOW or w.shape[2] != len(FEATURE_NAMES):
+        if w.ndim != 3 or w.shape[1] != bench_data_mod.WINDOW or w.shape[2] != len(bench_data_mod.FEATURE_NAMES):
             raise ValueError(
                 f"{split} {symbol} windows shape {w.shape}, expected "
-                f"(n, {WINDOW}, {len(FEATURE_NAMES)})")
-        if r.shape != (len(w), len(REGIME_NAMES)):
+                f"(n, {bench_data_mod.WINDOW}, {len(bench_data_mod.FEATURE_NAMES)})")
+        if r.shape != (len(w), len(bench_data_mod.REGIME_NAMES)):
             raise ValueError(
                 f"{split} {symbol} regimes shape {r.shape}, expected "
-                f"({len(w)}, {len(REGIME_NAMES)}) causal regimes")
+                f"({len(w)}, {len(bench_data_mod.REGIME_NAMES)}) causal regimes")
         if not np.isfinite(w).all() or not np.isfinite(r).all():
             raise ValueError(f"{split} {symbol} contains nonfinite values")
     return split_data
 
 
 def _attach_identity(split_data, manifest, split, meta):
-    rows = split_sessions(manifest, split)
+    rows = bench_data_mod.split_sessions(manifest, split)
     session_names = [r["session"] for r in rows]
     for symbol, entry in split_data.items():
         wm = meta["window_meta"][symbol]
         sessions = [session_names[i] for i in wm["session_idx"]]
-        entry["window_ids"] = window_ids(
+        entry["window_ids"] = bench_data_mod.window_ids(
             symbol, sessions, wm["segment_ids"], wm["target_start_ms"])
-        entry["ordered_window_ids_hash"] = ordered_ids_hash(
+        entry["ordered_window_ids_hash"] = bench_data_mod.ordered_ids_hash(
             entry["window_ids"])
-        entry["conditioning_hash"] = array_digest(entry["regimes"])
+        entry["conditioning_hash"] = bench_data_mod.array_digest(entry["regimes"])
         entry["provenance"] = meta["provenance"]
         entry["input_mode"] = "official"
         entry["split"] = split
-        entry["manifest_sha256"] = manifest_sha256(manifest)
+        entry["manifest_sha256"] = bench_data_mod.manifest_sha256(manifest)
         entry["last_history_state"] = meta["last_history_state"][symbol]
     return split_data
 
@@ -268,19 +262,19 @@ def load_train_val(cache_dir=None, data_root=None, manifest_path=None,
             "the cache; pass exploratory=True only for explicitly "
             "exploratory work that cannot enter the gate")
     if cache_dir:
-        manifest = load_manifest(manifest_path) if manifest_path \
+        manifest = bench_data_mod.load_manifest(manifest_path) if manifest_path \
             else None
         out = []
         provenances = []
         for split in ("train", "val"):
-            path = os.path.join(cache_dir, f"{split}-w{WINDOW}-causal.npz")
+            path = os.path.join(cache_dir, f"{split}-w{bench_data_mod.WINDOW}-causal.npz")
             if not os.path.exists(path):
                 raise FileNotFoundError(
                     f"missing causal feature cache {path}; run the "
                     "benchmark CLI with --cache-dir first, or pass "
                     "--data-root/--manifest")
             if manifest is not None:
-                windows, meta = load_split_windows(
+                windows, meta = bench_data_mod.load_split_windows(
                     data_root or ".", manifest, split, cache_path=path)
                 split_data = {
                     symbol: {"windows": windows[symbol],
@@ -308,10 +302,10 @@ def load_train_val(cache_dir=None, data_root=None, manifest_path=None,
                     "refusing contaminated pairing")
         return out[0], out[1]
     if data_root and manifest_path:
-        manifest = load_manifest(manifest_path)
+        manifest = bench_data_mod.load_manifest(manifest_path)
         splits = []
         for split in ("train", "val"):
-            windows, meta = load_split_windows(
+            windows, meta = bench_data_mod.load_split_windows(
                 data_root, manifest, split, jobs=jobs)
             split_data = {
                 symbol: {"windows": windows[symbol],
@@ -332,7 +326,7 @@ def _load_cache_without_manifest(path, split):
     which is why this path is exploratory only.
     """
     with np.load(path) as blob:
-        prov = validate_cache_blob(blob, path, split)
+        prov = bench_data_mod.validate_cache_blob(blob, path, split)
         split_data = {}
         session_names = [s for _sym, s in prov["session_ids"]]
         for key in sorted({row[0] for row in prov["session_ids"]}):
@@ -345,12 +339,12 @@ def _load_cache_without_manifest(path, split):
                      "last_history_state": blob[f"{key}__last_state"]}
             sessions = [session_names[i]
                         for i in blob[f"{key}__session_idx"]]
-            entry["window_ids"] = window_ids(
+            entry["window_ids"] = bench_data_mod.window_ids(
                 key, sessions, blob[f"{key}__segment"],
                 blob[f"{key}__target_start_ms"])
-            entry["ordered_window_ids_hash"] = ordered_ids_hash(
+            entry["ordered_window_ids_hash"] = bench_data_mod.ordered_ids_hash(
                 entry["window_ids"])
-            entry["conditioning_hash"] = array_digest(entry["regimes"])
+            entry["conditioning_hash"] = bench_data_mod.array_digest(entry["regimes"])
             split_data[key] = entry
     return split_data, prov
 
@@ -361,11 +355,11 @@ def fixture_windows(n=64, seed=0):
     out = {}
     for split, count in (("train", n), ("val", max(n // 2, 8))):
         by_symbol = {}
-        for s_i, symbol in enumerate(SYMBOLS):
-            t = np.arange(WINDOW)
+        for s_i, symbol in enumerate(campaign_mod.REQUIRED_SYMBOLS):
+            t = np.arange(bench_data_mod.WINDOW)
             base = np.sin(t / 9.0 + s_i)[:, None]
-            x = rng.standard_normal((count, WINDOW, len(FEATURE_NAMES))) * 0.4
-            x = x + base * rng.standard_normal((count, 1, len(FEATURE_NAMES))) * 0.3
+            x = rng.standard_normal((count, bench_data_mod.WINDOW, len(bench_data_mod.FEATURE_NAMES))) * 0.4
+            x = x + base * rng.standard_normal((count, 1, len(bench_data_mod.FEATURE_NAMES))) * 0.3
             x[:, :, 1] = np.abs(x[:, :, 1]) + 0.4 + 0.2 * s_i
             x[:, :, 4] = np.tanh(x[:, :, 4])
             x[:, :, 7] = np.tanh(x[:, :, 7])
@@ -373,12 +367,12 @@ def fixture_windows(n=64, seed=0):
             for i in (2, 3, 5, 6, 8, 10, 11):
                 x[:, :, i] = np.abs(x[:, :, i]) + 2.0
             history = rng.standard_normal(
-                (count, WINDOW, len(FEATURE_NAMES))) * 0.4
+                (count, bench_data_mod.WINDOW, len(bench_data_mod.FEATURE_NAMES))) * 0.4
             history[:, :, 1] = np.abs(history[:, :, 1]) + 0.4 + 0.2 * s_i
             history[:, :, 4] = np.tanh(history[:, :, 4])
             history[:, :, 8] = np.abs(history[:, :, 8]) + 2.0
             by_symbol[symbol] = {"windows": x,
-                                 "regimes": regime_summary(history),
+                                 "regimes": bench_data_mod.regime_summary(history),
                                  "input_mode": "fixture",
                                  "manifest_sha256": None}
         out[split] = by_symbol

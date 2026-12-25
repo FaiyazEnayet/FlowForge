@@ -13,16 +13,13 @@ from __future__ import annotations
 
 import numpy as np
 
-from .data import FEATURE_NAMES, regime_summary
+from . import data as data_mod
 
-IDX = {name: i for i, name in enumerate(FEATURE_NAMES)}
-# Features that describe flow during a second; a frozen book has none.
-FLOW_FEATURES = ("log_mid_return_bps", "log_trade_count",
-                 "signed_volume_ratio", "log_trade_volume",
-                 "log_depth_updates")
+def _feature_index(name):
+    return data_mod.FEATURE_NAMES.index(name)
 
 
-def causal_persistence_windows(last_history_states, steps=60):
+def causal_persistence_windows(last_history_states, steps=None):
     """Causal persistence: hold the last observable historical state.
 
     Conditioning: the book state at the final history second
@@ -35,14 +32,15 @@ def causal_persistence_windows(last_history_states, steps=60):
     summary; docs/depth-benchmark.md registers it as an auxiliary
     sanity control in the gate, not an information-parity rival.
     """
+    steps = data_mod.WINDOW if steps is None else steps
     states = np.asarray(last_history_states, dtype=np.float64)
-    if states.ndim != 2 or states.shape[1] != len(FEATURE_NAMES):
+    if states.ndim != 2 or states.shape[1] != len(data_mod.FEATURE_NAMES):
         raise ValueError(
             f"last_history_states shape {states.shape}, expected "
-            f"(n, {len(FEATURE_NAMES)})")
+            f"(n, {len(data_mod.FEATURE_NAMES)})")
     gen = np.repeat(states[:, None, :], steps, axis=1).copy()
-    for name in FLOW_FEATURES:
-        gen[:, :, IDX[name]] = 0.0
+    for name in data_mod.FLOW_FEATURES:
+        gen[:, :, _feature_index(name)] = 0.0
     return gen
 
 
@@ -55,8 +53,8 @@ def oracle_first_target_state_persistence_windows(real_windows):
     """
     gen = np.repeat(np.asarray(real_windows)[:, :1, :],
                     real_windows.shape[1], axis=1).copy()
-    for name in FLOW_FEATURES:
-        gen[:, :, IDX[name]] = 0.0
+    for name in data_mod.FLOW_FEATURES:
+        gen[:, :, _feature_index(name)] = 0.0
     return gen
 
 
@@ -132,8 +130,8 @@ def oracle_regime_chunk_copy_windows(train_windows, target_windows,
     original subsampled search.
     """
     train = np.asarray(train_windows)
-    train_sum = regime_summary(train)
-    target_sum = regime_summary(target_windows)
+    train_sum = data_mod.regime_summary(train)
+    target_sum = data_mod.regime_summary(target_windows)
     if candidates is None:
         idx = _nearest(train_sum, target_sum, k=1, seed=seed)
         return train[idx].copy(), idx
