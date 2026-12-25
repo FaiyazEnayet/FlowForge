@@ -19,12 +19,29 @@ checks:
   (architecture, training seed) experiment.
 - selection artifact (written by training from summary plus
   registry): the registered selected checkpoint identity.
+- export receipt (appended to the run registry at export,
+  before scoring): generated-array digests, generation
+  configuration, sampling seed, checkpoint, selection and
+  campaign digests, and the canonical sidecar digest. The
+  sidecar alone never establishes which arrays the selected
+  checkpoint generated; substituting arrays and updating
+  sidecar digests disagrees with this independently retained
+  receipt.
 - export sidecar: generated arrays bound to checkpoint, selection
   digest, campaign hash, and configuration hash.
 - scoring report: produced only after campaign admission of the
-  caches, cross-checked against the selection artifact.
-- evidence ledger: scorer appends the report digest and run
-  identity; the gate verifies every admitted report against it.
+  caches, cross-check of sidecar against selection artifact,
+  and verification of the export receipt in the run registry.
+- evidence ledger: scorer appends the report digest, export
+  receipt digest, and run identity; the gate verifies every
+  admitted report against it.
+
+Every entrypoint that admits a campaign (preflight, training,
+export, scoring, gate) validates it through campaign_problems,
+which requires the frozen protocol hash to equal the live
+protocol built from current decision constants and admission
+source. A decision rule edited after approval therefore fails
+admission everywhere, before any numerical evaluation.
 
 Generating a campaign manifest produces a candidate. It becomes
 the frozen registration only when approved and kept unchanged;
@@ -33,6 +50,7 @@ nothing here approves its own anchor.
 
 from __future__ import annotations
 
+import glob
 import hashlib
 import json
 import os
@@ -46,6 +64,7 @@ CAMPAIGN_SCHEMA = "flowforge-depth-campaign-v2"
 SELECTION_SCHEMA = "flowforge-depth-selection-v1"
 LEDGER_SCHEMA = "flowforge-depth-evidence-ledger-v1"
 GENERATED_SIDECAR_SCHEMA = "flowforge-depth-generated-v4"
+EXPORT_RECEIPT_SCHEMA = "flowforge-depth-export-receipt-v1"
 
 PRIMARY_RETRIEVAL = "causal_regime_retrieval"
 REQUIRED_BASELINES = ("chunk_copy", "persistence", PRIMARY_RETRIEVAL)
@@ -108,6 +127,44 @@ SIDECAR_REQUIRED_FIELDS = (
     "training_manifest_sha256", "training_seed",
     "checkpoint_role", "arch")
 
+# Export receipt appended to the run registry at export time.
+# It binds the exact generated arrays and generation settings
+# to the selected checkpoint, selection, and campaign, so the
+# scorer can verify them against a record retained separately
+# from the export bundle it is scoring.
+EXPORT_RECEIPT_REQUIRED_FIELDS = (
+    "schema", "event", "campaign_hash", "selection_digest",
+    "experiment_id", "attempt_id", "lineage_id", "training_seed",
+    "arch", "checkpoint_sha256", "checkpoint_step",
+    "sampling_seed", "generation_config", "array_digests",
+    "sidecar_digest")
+GENERATION_CONFIG_FIELDS = (
+    "gen_steps", "condition_source", "symbols",
+    "number_of_windows", "generator_config_hash", "config_hash")
+
+
+def admission_source_sha256():
+    """Hash of the bench and depth-model source files.
+
+    Decision and generation logic that is not a named constant
+    (eligibility rules, comparison operators, schema checks,
+    sampling offsets, export binding) is still a live input to
+    every official result. Binding the source into the protocol
+    identity means editing that logic after campaign approval
+    changes the live protocol hash and fails admission at every
+    entrypoint, exactly like editing a threshold.
+    """
+    here = os.path.dirname(os.path.abspath(__file__))
+    roots = [here, os.path.join(here, "..", "depth_models")]
+    digest = hashlib.sha256()
+    for root in roots:
+        for path in sorted(glob.glob(os.path.join(root, "*.py"))):
+            digest.update(os.path.basename(root).encode())
+            digest.update(os.path.basename(path).encode())
+            with open(path, "rb") as fh:
+                digest.update(fh.read())
+    return digest.hexdigest()
+
 
 def registered_protocol():
     """Frozen protocol identity, built from live constants.
@@ -115,10 +172,12 @@ def registered_protocol():
     The gate decision constants and comparison rules are inside
     the hash: editing the relative-improvement threshold, the
     primary comparator, or a noninferiority rule changes the
-    protocol hash and fails preflight against the approved
-    campaign manifest.
+    protocol hash and fails admission against the approved
+    campaign manifest at preflight, training, export, scoring,
+    and the gate.
     """
     return {
+        "admission_source_sha256": admission_source_sha256(),
         "metric_revision": METRIC_REVISION,
         "extraction_revision": EXTRACTION_REVISION,
         "window": WINDOW,
@@ -132,7 +191,10 @@ def registered_protocol():
         "comparison_rules": {
             "scopes": ["per_symbol", "pooled"],
             "beat": ["chunk_copy", "persistence"],
+            "beat_rule": "candidate composite strictly below "
+                         "comparator composite",
             "noninferior_to_primary": ["conditional", "temporal"],
+            "noninferiority_margin": 0.0,
             "composite_relative_improvement_vs_primary":
                 RELATIVE_IMPROVEMENT,
             "candidate_estimable_required": True,
@@ -319,7 +381,16 @@ def _experiment_problems(entry, campaign):
 
 
 def campaign_problems(campaign):
-    """Completeness and internal consistency of a campaign."""
+    """Completeness, internal consistency, and live-protocol
+    equality of a campaign.
+
+    Shared by preflight, training, export, scoring, and the
+    gate: the frozen protocol hash must equal the protocol
+    built from the live decision constants and admission
+    source. A threshold or comparison rule edited after
+    approval is rejected here, before any numerical decision
+    reads the edited value.
+    """
     if not isinstance(campaign, dict):
         return ["campaign manifest is not an object"]
     problems = [f"campaign manifest missing {field}"
@@ -343,6 +414,13 @@ def campaign_problems(campaign):
                   "baseline_report_digest"):
         if not is_hex64(campaign[field]):
             problems.append(f"campaign {field} is not a SHA-256")
+    if campaign["protocol_hash"] != protocol_hash():
+        problems.append(
+            "live protocol differs from frozen campaign: the "
+            "decision constants, comparison rules, revisions, "
+            "or admission source changed after approval, so "
+            "this campaign cannot admit training, export, "
+            "scoring, or a gate decision under the edited rule")
     seeds = campaign["registered_seeds"]
     if not isinstance(seeds, list) or not seeds \
             or len(set(seeds)) != len(seeds) or any(
@@ -472,6 +550,7 @@ def ledger_entry_problems(entry):
     if not isinstance(entry, dict):
         return ["evidence ledger entry is not an object"]
     required = ("schema", "campaign_hash", "report_digest",
+                "export_receipt_digest",
                 "experiment_id", "attempt_id", "lineage_id",
                 "training_seed", "arch", "checkpoint_sha256",
                 "selected_step", "selection_digest", "config_hash",
@@ -487,6 +566,7 @@ def ledger_entry_problems(entry):
     if entry["schema"] != LEDGER_SCHEMA:
         problems.append("evidence ledger schema mismatch")
     for field in ("campaign_hash", "report_digest",
+                  "export_receipt_digest",
                   "checkpoint_sha256", "selection_digest",
                   "config_hash"):
         if not is_hex64(entry[field]):
@@ -543,6 +623,208 @@ def append_ledger(path, entry):
     with open(path, "a") as fh:
         fh.write(dumps_strict(entry) + "\n")
     return entry
+
+
+def sidecar_digest(sidecar):
+    """Canonical digest of the complete export sidecar."""
+    return canonical_json_sha256(sidecar)
+
+
+def make_export_receipt(sidecar):
+    """Export receipt binding arrays and generation settings.
+
+    Built from the sidecar at export time and appended to the
+    run registry, retained separately from the export bundle.
+    The scorer rebuilds the expected receipt from the sidecar
+    it is asked to score and requires an exact match with the
+    registry record: substituting generated arrays and updating
+    their sidecar digests, or editing generation settings such
+    as gen_steps, changes the expected receipt and fails.
+    """
+    return {
+        "schema": EXPORT_RECEIPT_SCHEMA,
+        "event": "export_receipt",
+        "campaign_hash": sidecar.get("campaign_hash"),
+        "selection_digest": sidecar.get("selection_digest"),
+        "experiment_id": sidecar.get("experiment_id"),
+        "attempt_id": sidecar.get("attempt_id"),
+        "lineage_id": sidecar.get("lineage_id"),
+        "training_seed": sidecar.get("training_seed"),
+        "arch": sidecar.get("arch"),
+        "checkpoint_sha256": sidecar.get("checkpoint_sha256"),
+        "checkpoint_step": sidecar.get("checkpoint_step"),
+        "sampling_seed": sidecar.get("sampling_seed"),
+        "generation_config": {
+            "gen_steps": sidecar.get("gen_steps"),
+            "condition_source": sidecar.get("condition_source"),
+            "symbols": sidecar.get("symbols"),
+            "number_of_windows": sidecar.get("number_of_windows"),
+            "generator_config_hash":
+                sidecar.get("generator_config_hash"),
+            "config_hash": sidecar.get("config_hash"),
+        },
+        "array_digests": sidecar.get("array_digests"),
+        "sidecar_digest": sidecar_digest(sidecar),
+    }
+
+
+def export_receipt_digest(receipt):
+    """Digest of receipt evidence content, registry time aside."""
+    return canonical_json_sha256({
+        k: v for k, v in receipt.items() if k != "time"})
+
+
+def export_receipt_key(receipt):
+    """Identity a receipt is retained under.
+
+    One selected checkpoint may legitimately export under
+    different sampling seeds or conditioning sources for
+    exploratory work; each such export retains its own
+    receipt. Official scoring looks up exactly the campaign
+    sampling seed and validation conditioning, so a receipt
+    for another seed, campaign, or checkpoint cannot be
+    replayed into the official path.
+    """
+    generation = receipt.get("generation_config") or {}
+    return (receipt.get("experiment_id"),
+            receipt.get("checkpoint_sha256"),
+            receipt.get("campaign_hash"),
+            receipt.get("sampling_seed"),
+            generation.get("condition_source"))
+
+
+def export_receipt_problems(receipt):
+    if not isinstance(receipt, dict):
+        return ["export receipt is not an object"]
+    problems = [f"export receipt missing {field}"
+                for field in EXPORT_RECEIPT_REQUIRED_FIELDS
+                if field not in receipt]
+    extra = sorted(set(receipt)
+                   - set(EXPORT_RECEIPT_REQUIRED_FIELDS) - {"time"})
+    if extra:
+        problems.append(f"export receipt has unknown fields {extra}")
+    if problems:
+        return problems
+    if receipt["schema"] != EXPORT_RECEIPT_SCHEMA \
+            or receipt["event"] != "export_receipt":
+        problems.append("export receipt schema/event mismatch")
+    if receipt["campaign_hash"] is not None \
+            and not is_hex64(receipt["campaign_hash"]):
+        problems.append("export receipt campaign_hash is not a "
+                        "SHA-256")
+    for field in ("selection_digest", "checkpoint_sha256",
+                  "sidecar_digest"):
+        if not is_hex64(receipt[field]):
+            problems.append(f"export receipt {field} is not a "
+                            "SHA-256")
+    for field in ("experiment_id", "attempt_id", "lineage_id"):
+        if not isinstance(receipt[field], str) \
+                or not receipt[field]:
+            problems.append(f"export receipt {field} is missing")
+    if receipt["arch"] not in CANDIDATE_ARCHS:
+        problems.append("export receipt arch is not registered")
+    if not is_genuine_int(receipt["training_seed"]) \
+            or not is_genuine_int(receipt["sampling_seed"]) \
+            or not is_genuine_int(receipt["checkpoint_step"]) \
+            or receipt["checkpoint_step"] < 0:
+        problems.append("export receipt seeds/step must be "
+                        "genuine integers")
+    generation = receipt["generation_config"]
+    if not isinstance(generation, dict) \
+            or set(generation) != set(GENERATION_CONFIG_FIELDS):
+        problems.append(
+            "export receipt generation_config must carry exactly "
+            f"{list(GENERATION_CONFIG_FIELDS)}")
+        generation = {}
+    if not is_genuine_int(generation.get("gen_steps")) \
+            or generation.get("gen_steps", 0) <= 0:
+        problems.append("export receipt gen_steps is malformed")
+    if generation.get("symbols") != list(REQUIRED_SYMBOLS):
+        problems.append("export receipt symbols are not the "
+                        "registered set")
+    counts = generation.get("number_of_windows")
+    if not isinstance(counts, dict) \
+            or set(counts) != set(REQUIRED_SYMBOLS) or any(
+                not is_genuine_int(v) or v <= 0
+                for v in counts.values()):
+        problems.append("export receipt number_of_windows is "
+                        "malformed")
+    for field in ("generator_config_hash", "config_hash"):
+        if not is_hex64(generation.get(field)):
+            problems.append(f"export receipt {field} is not a "
+                            "SHA-256")
+    digests = receipt["array_digests"]
+    if not isinstance(digests, dict) \
+            or set(digests) != set(REQUIRED_SYMBOLS) or any(
+                not is_hex64(v) for v in digests.values()):
+        problems.append("export receipt array_digests must bind "
+                        "exactly the registered symbols")
+    return problems
+
+
+def load_export_receipts(registry_path):
+    """Export receipts retained in a run registry JSONL file."""
+    receipts = []
+    with open(registry_path) as fh:
+        for line in fh:
+            line = line.strip()
+            if not line:
+                continue
+            record = loads_strict(line)
+            if isinstance(record, dict) \
+                    and record.get("event") == "export_receipt":
+                receipts.append({k: v for k, v in record.items()
+                                 if k != "time"})
+    return receipts
+
+
+def verify_export_receipt(registry_path, sidecar):
+    """(receipt, problems): registry receipt versus this export.
+
+    The expected receipt is rebuilt from the sidecar being
+    scored. Exactly one distinct retained receipt may exist
+    under the export identity, and it must match the expected
+    receipt field for field. Missing, conflicting, replayed
+    from another campaign/seed/checkpoint, or array-substituted
+    exports are all rejected.
+    """
+    expected = make_export_receipt(sidecar)
+    try:
+        receipts = load_export_receipts(registry_path)
+    except (OSError, ValueError) as exc:
+        return None, [f"export registry {registry_path} cannot "
+                      f"be read: {exc}"]
+    key = export_receipt_key(expected)
+    matching = [r for r in receipts
+                if export_receipt_key(r) == key]
+    if not matching:
+        return None, [
+            "no export receipt in the run registry for this "
+            "experiment, checkpoint, campaign, sampling seed, "
+            "and conditioning source; generated arrays without "
+            "an independently retained export record cannot be "
+            "scored officially"]
+    problems = []
+    for receipt in matching:
+        problems += export_receipt_problems(receipt)
+    distinct = {export_receipt_digest(r) for r in matching}
+    if len(distinct) > 1:
+        problems.append(
+            "run registry contains conflicting export receipts "
+            "for this export identity; the first retained "
+            "receipt is authoritative and a second, different "
+            "export cannot acquire official status")
+    receipt = matching[0]
+    if receipt != expected:
+        differing = sorted(
+            field for field in EXPORT_RECEIPT_REQUIRED_FIELDS
+            if receipt.get(field) != expected.get(field))
+        problems.append(
+            "export receipt does not match the export being "
+            f"scored (differing fields {differing}); generated "
+            "arrays or generation settings were substituted "
+            "after export, or the sidecar was edited")
+    return receipt, problems
 
 
 def file_sha256(path):

@@ -1,4 +1,4 @@
-"""Regression tests for the Dec 24 2026 ChatGPT audit (FIX FIRST).
+"""Regression tests for the depth benchmark admission audit.
 
 Each test pins a confirmed finding and would fail on the audited
 behavior: cache identity, causal persistence, exact Wasserstein,
@@ -612,6 +612,7 @@ def _candidate_report(scores, seed=0, identity=None, **sidecar_over):
             "identity": identity,
             "train_identity": _identity("official", split="train"),
             "campaign_hash": "0" * 64,
+            "export_receipt_digest": "a1" * 32,
             "synthetic_sidecar": sidecar,
             "results": {symbol: {"synthetic": score}
                         for symbol, score in scores.items()}}
@@ -710,6 +711,8 @@ def _stamp_evidence(reports, baseline, seeds, sampling_seed=123,
             "schema": LEDGER_SCHEMA,
             "campaign_hash": approved,
             "report_digest": report_digest(report),
+            "export_receipt_digest":
+                report.get("export_receipt_digest"),
             "experiment_id": sidecar.get("experiment_id"),
             "attempt_id": sidecar.get("attempt_id"),
             "lineage_id": sidecar.get("lineage_id"),

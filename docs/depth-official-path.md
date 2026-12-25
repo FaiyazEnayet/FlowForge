@@ -26,17 +26,39 @@ Evidence chain, each link independent of the artifact it checks:
    experiment and attempt, seed, architecture, manifest, data
    fingerprints, configuration and campaign hashes, selected
    step and checkpoint SHA-256, input mode.
-3. Export sidecar (schema `flowforge-depth-generated-v4`) plus a
+3. Export receipt, appended to the run registry at export time
+   before any export file is written: generated-array digests,
+   generation configuration (gen_steps included), sampling seed,
+   checkpoint, selection and campaign digests, and the canonical
+   sidecar digest. The first receipt under an export identity
+   (experiment, checkpoint, campaign, sampling seed, conditioning
+   source) is authoritative; an identical re-export is idempotent
+   and a different one is refused at export.
+4. Export sidecar (schema `flowforge-depth-generated-v4`) plus a
    copy of the selection artifact beside the generated npz.
-4. Official scoring report, produced only after campaign
-   admission of both caches and cross-check of sidecar against
-   selection artifact; the scorer appends the report digest to
-   the campaign evidence ledger before returning the report.
-5. Gate decision over complete reports, selection artifacts,
+5. Official scoring report, produced only after campaign
+   admission of both caches, cross-check of sidecar against
+   selection artifact, and exact verification of the export
+   against the receipt retained in the run registry
+   (`--export-registry`); the scorer appends the report digest
+   and export receipt digest to the campaign evidence ledger
+   before returning the report.
+6. Gate decision over complete reports, selection artifacts,
    and ledger entries, deriving panel, sampling seed, configs,
    baseline identity, and fingerprints from the campaign.
    Campaign hash is recorded in registry, summary, selection,
-   sidecar, report, ledger, and gate decision.
+   export receipt, sidecar, report, ledger, and gate decision.
+
+Every campaign admission (preflight, training, export, scoring,
+gate) goes through `campaign_problems`, which requires the
+frozen protocol hash to equal the live protocol built from the
+current decision constants, comparison rules, revisions, and
+admission source. Editing the gate threshold or the admission
+logic after approval fails admission everywhere, before any
+numerical decision reads the edited value. Training and export
+fingerprints are recomputed from the actual arrays and window
+ids in memory; stored metadata hashes must agree with the
+recomputed values and never substitute for them.
 
 Extraction and metrics are frozen as of the fourth audit:
 depth-extract-v3, depth-metrics-v2, populations train 5,208 and
@@ -48,7 +70,7 @@ validation composites BTC 0.0232 and ETH 0.0705, test untouched.
 | Entrypoint | Official result reachable? | Guard |
 |---|---|---|
 | `python -m flowforge.bench` (baselines) | Baseline report only | Identity binds manifest, split, revisions, symbols, window counts, conditioning and target hashes for val and train; gate requires mode baselines and the exact approved baseline digest |
-| `python -m flowforge.bench --synthetic-npz --official --campaign-manifest --evidence-ledger` | Official candidate report | Campaign admission of protocol, manifest, and both cache fingerprints; complete sidecar v4 with exact schema; selection artifact beside export cross-checked; config hash, sampling seed, and campaign hash from the manifest; report digest appended to ledger |
+| `python -m flowforge.bench --synthetic-npz --official --campaign-manifest --evidence-ledger --export-registry` | Official candidate report | Campaign admission incl. live-protocol equality and both cache fingerprints; complete sidecar v4 with exact schema; selection artifact beside export cross-checked; export verified exactly against the receipt retained in the run registry; config hash, gen_steps, sampling seed, and campaign hash from the manifest; report and receipt digests appended to ledger |
 | `python -m flowforge.bench --synthetic-npz` (no flag) | No, labeled exploratory | Gate rejects exploratory candidate reports |
 | `python -m flowforge.bench --split test` | Confirmation only | Frozen authorization artifact checked before any test recording or cache loads; official candidate scoring is validation-only |
 | `python -m flowforge.bench preflight` | No result, admission check | Frozen campaign v2 required: protocol hash including gate threshold, split manifest, array fingerprints, baseline file hash and digest, panel, sampling seed, frozen experiment configurations |
@@ -57,7 +79,7 @@ validation composites BTC 0.0232 and ETH 0.0705, test untouched.
 | `python -m flowforge.depth_models train --manifest` (no campaign) | No official result | Ancestry is manifest-backed but campaign hash is absent; official scoring and gate reject |
 | `python -m flowforge.depth_models train --exploratory` | No | Ancestry exploratory is immutable; combining `--exploratory` with `--manifest` is rejected in training and export, cache- and recording-backed |
 | `python -m flowforge.depth_models smoke` / fixture | No | Fixture ancestry; sidecar fixture flag; official scoring rejects |
-| `python -m flowforge.depth_models generate --campaign-manifest` | Export only | Fingerprints verified; best.pt summary and selection artifact verified; sampling seed and config from campaign; sidecar v4 plus selection copy beside npz; stale selection removed for non-best exports |
+| `python -m flowforge.depth_models generate --campaign-manifest` | Export only | Fingerprints verified; best.pt summary and selection artifact verified; sampling seed and config from campaign; checkpoint config verified field by field against the registered experiment; export receipt appended to run registry before files are written; sidecar v4 plus selection copy beside npz; stale selection removed for non-best exports |
 | `train(...)` direct call with hand-assembled split dicts | No | Official/exploratory entries must carry loader provenance for their split position; reversed train/val pairs and fabricated official dicts are rejected |
 | `train(..., model_overrides=...)` | Only if registered | Overrides enter model config and config hash; unknown override keys are rejected; a campaign admits only its frozen configuration |
 | `evaluate_gate(candidate_reports, baseline_report, campaign, evidence_ledger, selection_artifacts, candidate_method)` | Official decision | Complete scorer-schema reports; distinct experiment/lineage/attempt/checkpoint per seed; selection and ledger cross-checks; panel, sampling seed, configs, baseline, fingerprints derived from campaign |
@@ -86,6 +108,10 @@ report schemas reject unknown fields.
 | Exact approved baseline incl. training identity | campaign baseline digest and fingerprints | test_gate_rejects_baseline_without_training_identity |
 | Panel and sampling seed from campaign only | evaluate_gate signature, campaign admission | test_gate_campaign_panel_cannot_be_shrunk_by_caller |
 | Gate threshold inside frozen protocol | bench/campaign.py registered_protocol | test_preflight_rejects_edited_protocol_constants |
+| Live protocol equals frozen campaign at every entrypoint | bench/campaign.py campaign_problems | test_gate_rejects_live_protocol_drift_before_decision |
+| Generated arrays bound by retained export receipt | train.py export receipt in run registry, bench/cli.py verify_export_receipt | test_substituted_arrays_updated_sidecar_digests_rejected, test_export_receipt_missing_conflicting_and_replayed |
+| Generation settings frozen per experiment | registered config gen_steps checked at export, scoring, gate | test_edited_gen_steps_and_selection_copy_rejected, test_gate_rejects_gen_steps_drift_and_receipt_digest_edit |
+| Fingerprints recomputed from actual arrays and ids | train.py _split_array_fingerprint, depth_models/data.py split_fingerprint | test_training_admission_recomputes_actual_arrays |
 | Scorer bound to preflight admission | bench/cli.py campaign admission | test_scorer_rejects_cache_failing_preflight |
 | Post-export sidecar edit cannot upgrade role | selection artifact cross-check in scorer and gate | test_post_export_sidecar_role_edit_rejected |
 | Edited report absent from ledger rejected | evidence ledger digest in gate | test_gate_rejects_edited_report_absent_from_ledger |
@@ -107,12 +133,15 @@ report schemas reject unknown fields.
   it cannot approve its own anchor, and a gate call supplied
   with a different self-consistent campaign is a different
   campaign, visible in the recorded campaign hash.
-- The ledger and selection artifacts are independent of the
-  sidecar and report they check, so single-artifact edits,
-  relabels, and detached score edits fail. Wholesale
-  fabrication of campaign, selection, ledger, and reports
-  together is not detectable by code; preserving the approved
-  campaign hash and ledger in the campaign record carries that
+- The ledger, selection artifact, and export receipt are
+  independent of the sidecar and report they check, so
+  single-artifact edits, relabels, array substitution with
+  updated sidecar digests, and detached score edits fail.
+  Rewriting the export bundle and the run registry receipt
+  together, or wholesale fabrication of campaign, selection,
+  registry, ledger, and reports together, is not detectable
+  by code; preserving the approved campaign hash, run
+  registries, and ledger in the campaign record carries that
   burden. The gate also cannot prove no unregistered runs
   exist.
 - Filesystem paths are trusted operationally: symlink targets

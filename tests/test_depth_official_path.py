@@ -285,6 +285,8 @@ def _fixture_run(tmp_path, exploratory=False):
         summary = train(cfg, train_split, val_split, out,
                         model_overrides=TINY,
                         campaign=ctx["campaign"] if ctx else None)
+    if ctx is not None:
+        ctx["registry_path"] = os.path.join(out, "registry.jsonl")
     return manifest, str(manifest_path), str(cache_dir), out, \
         summary, ctx
 
@@ -296,7 +298,10 @@ def _score_official(tmp_path, manifest_path, cache_dir, gen_path,
         str(tmp_path), manifest_path, split="val",
         cache_dir=cache_dir, synthetic_npz=gen_path, official=True,
         campaign_manifest_path=ctx["campaign_path"],
-        evidence_ledger_path=ctx["ledger_path"])
+        evidence_ledger_path=ctx["ledger_path"],
+        export_registry_path=ctx.get(
+            "registry_path",
+            os.path.join(str(tmp_path), "run", "registry.jsonl")))
 
 
 def test_exploratory_training_cannot_acquire_official_status(tmp_path):
@@ -304,6 +309,7 @@ def test_exploratory_training_cannot_acquire_official_status(tmp_path):
         _fixture_run(tmp_path, exploratory=True)
     ctx = _campaign_ctx(tmp_path, manifest_path, cache_dir,
                         _cfg(max_steps=2), sampling_seed=7)
+    ctx["registry_path"] = os.path.join(out, "registry.jsonl")
     assert summary["input_mode"] == "exploratory"
     gen_path = str(tmp_path / "gen.npz")
     # Export later against identical manifest-backed data.
@@ -1046,3 +1052,256 @@ def test_end_to_end_campaign_gate_admission(tmp_path):
     assert decision["campaign_hash"] == report["campaign_hash"]
     assert decision["registered_seeds"] == [0]
     assert decision["decision"] in ("scale", "do_not_scale")
+    # The scorer verified the export receipt in the run
+    # registry and bound its digest into report and ledger.
+    assert report["export_receipt_digest"]
+    assert ledger[0]["export_receipt_digest"] == \
+        report["export_receipt_digest"]
+
+
+# --- Fifth audit: live protocol, export receipt, actual arrays -------
+
+def test_gate_rejects_live_protocol_drift_before_decision(monkeypatch):
+    from flowforge.bench import campaign as campaign_mod
+    from flowforge.bench.campaign import campaign_problems
+    # Narrow miss under the frozen 5 percent rule.
+    scores = {"BTCUSDT": _score(0.0195), "ETHUSDT": _score(0.06)}
+    report = _candidate_report(scores)
+    baseline = _baseline_report()
+    campaign, ledger, selections = _stamp_evidence(
+        [report], baseline, [0])
+    decision = evaluate_gate([report], baseline, campaign,
+                             ledger, selections,
+                             candidate_method="flow")
+    assert decision["decision"] == "do_not_scale"
+    # Relaxing the live threshold must not flip the identical
+    # campaign, reports, ledger, and selections to scale: the
+    # frozen protocol no longer matches the live decision rule.
+    monkeypatch.setattr(campaign_mod, "RELATIVE_IMPROVEMENT", 0.0)
+    assert any("live protocol differs" in p
+               for p in campaign_problems(campaign))
+    with pytest.raises(ValueError, match="live protocol differs"):
+        evaluate_gate([report], baseline, campaign, ledger,
+                      selections, candidate_method="flow")
+    monkeypatch.setattr(campaign_mod, "RELATIVE_IMPROVEMENT", 0.05)
+    # Any live protocol constant drift is caught the same way.
+    monkeypatch.setattr(campaign_mod, "WINDOW", 61)
+    with pytest.raises(ValueError, match="live protocol differs"):
+        evaluate_gate([report], baseline, campaign, ledger,
+                      selections, candidate_method="flow")
+
+
+def test_gate_rejects_gen_steps_drift_and_receipt_digest_edit():
+    report = _candidate_report(_good(), gen_steps=999)
+    with pytest.raises(ValueError, match="gen_steps"):
+        _gate_call([report], _baseline_report(), [0],
+                   candidate_method="flow",
+                   registered_sampling_seed=123)
+    report = _candidate_report(_good())
+    baseline = _baseline_report()
+    campaign, ledger, selections = _stamp_evidence(
+        [report], baseline, [0])
+    report["export_receipt_digest"] = "b2" * 32
+    with pytest.raises(ValueError, match="evidence ledger"):
+        evaluate_gate([report], baseline, campaign, ledger,
+                      selections, candidate_method="flow")
+    report = _candidate_report(_good())
+    del report["export_receipt_digest"]
+    with pytest.raises(ValueError, match="export_receipt_digest"):
+        _gate_call([report], _baseline_report(), [0],
+                   candidate_method="flow",
+                   registered_sampling_seed=123)
+
+
+def _export_best(tmp_path, out, cache_dir, manifest_path, ctx,
+                 name="gen.npz"):
+    gen_path = str(tmp_path / name)
+    export_npz(os.path.join(out, "best.pt"), gen_path, seed=7,
+               cache_dir=cache_dir, manifest_path=manifest_path,
+               campaign=ctx["campaign"])
+    return gen_path
+
+
+def test_substituted_arrays_updated_sidecar_digests_rejected(tmp_path):
+    from flowforge.bench.data import (
+        array_digest, load_manifest, load_split_windows)
+    _m, manifest_path, cache_dir, out, _summary, ctx = \
+        _fixture_run(tmp_path)
+    gen_path = _export_best(tmp_path, out, cache_dir,
+                            manifest_path, ctx)
+    # Genuine export scores; receipt retained in run registry.
+    report = _score_official(tmp_path, manifest_path, cache_dir,
+                             gen_path, ctx)
+    assert report["export_receipt_digest"]
+    # Substitute validation target arrays and update only the
+    # sidecar digests: campaign and selection untouched.
+    manifest = load_manifest(manifest_path)
+    val_windows, _meta = load_split_windows(
+        str(tmp_path), manifest, "val",
+        cache_path=os.path.join(cache_dir, "val-w60-causal.npz"))
+    arrays = {s: val_windows[s].astype(np.float32)
+              for s in val_windows}
+    np.savez_compressed(gen_path, **arrays)
+    sidecar = json.loads(open(gen_path + ".manifest.json").read())
+    sidecar["array_digests"] = {s: array_digest(arrays[s])
+                                for s in arrays}
+    with open(gen_path + ".manifest.json", "w") as fh:
+        json.dump(sidecar, fh)
+    with pytest.raises(ValueError, match="export receipt"):
+        _score_official(tmp_path, manifest_path, cache_dir,
+                        gen_path, ctx)
+
+
+def test_edited_gen_steps_and_selection_copy_rejected(tmp_path):
+    _m, manifest_path, cache_dir, out, _summary, ctx = \
+        _fixture_run(tmp_path)
+    gen_path = _export_best(tmp_path, out, cache_dir,
+                            manifest_path, ctx)
+    sidecar = json.loads(open(gen_path + ".manifest.json").read())
+    sidecar["gen_steps"] = 999
+    with open(gen_path + ".manifest.json", "w") as fh:
+        json.dump(sidecar, fh)
+    with pytest.raises(ValueError, match="gen_steps|export receipt"):
+        _score_official(tmp_path, manifest_path, cache_dir,
+                        gen_path, ctx)
+    # Consistent edit of selection copy plus sidecar selection
+    # digest still disagrees with the retained receipt.
+    gen_path = _export_best(tmp_path, out, cache_dir,
+                            manifest_path, ctx, name="gen2.npz")
+    from flowforge.bench.campaign import selection_digest
+    selection = json.loads(
+        open(gen_path + ".selection.json").read())
+    selection["data_fingerprint"] = dict(
+        selection["data_fingerprint"], train="0" * 64)
+    with open(gen_path + ".selection.json", "w") as fh:
+        json.dump(selection, fh)
+    sidecar = json.loads(open(gen_path + ".manifest.json").read())
+    sidecar["data_fingerprint"] = selection["data_fingerprint"]
+    sidecar["selection_digest"] = selection_digest(selection)
+    with open(gen_path + ".manifest.json", "w") as fh:
+        json.dump(sidecar, fh)
+    with pytest.raises(ValueError, match="export receipt"):
+        _score_official(tmp_path, manifest_path, cache_dir,
+                        gen_path, ctx)
+
+
+def test_export_receipt_missing_conflicting_and_replayed(tmp_path):
+    _m, manifest_path, cache_dir, out, _summary, ctx = \
+        _fixture_run(tmp_path)
+    gen_path = _export_best(tmp_path, out, cache_dir,
+                            manifest_path, ctx)
+    registry_path = ctx["registry_path"]
+    lines = open(registry_path).read().splitlines()
+    receipt_lines = [line for line in lines
+                     if '"export_receipt"' in line]
+    assert len(receipt_lines) == 1
+    # Missing receipt: registry without the export record.
+    stripped = tmp_path / "registry-stripped.jsonl"
+    stripped.write_text("\n".join(
+        line for line in lines
+        if '"export_receipt"' not in line) + "\n")
+    ctx_missing = dict(ctx, registry_path=str(stripped))
+    with pytest.raises(ValueError, match="no export receipt"):
+        _score_official(tmp_path, manifest_path, cache_dir,
+                        gen_path, ctx_missing)
+    # Identical duplicate receipt lines are idempotent.
+    duplicated = tmp_path / "registry-duplicated.jsonl"
+    duplicated.write_text("\n".join(lines + receipt_lines) + "\n")
+    ctx_dup = dict(ctx, registry_path=str(duplicated),
+                   ledger_path=str(tmp_path / "ledger-dup.jsonl"))
+    report = _score_official(tmp_path, manifest_path, cache_dir,
+                             gen_path, ctx_dup)
+    assert report["scoring_mode"] == "official"
+    # Conflicting second receipt under the same identity.
+    receipt = json.loads(receipt_lines[0])
+    receipt["array_digests"] = {"BTCUSDT": "0" * 64,
+                                "ETHUSDT": "1" * 64}
+    conflicting = tmp_path / "registry-conflicting.jsonl"
+    conflicting.write_text(
+        "\n".join(lines + [json.dumps(receipt)]) + "\n")
+    ctx_conf = dict(ctx, registry_path=str(conflicting))
+    with pytest.raises(ValueError,
+                       match="conflicting export receipts"):
+        _score_official(tmp_path, manifest_path, cache_dir,
+                        gen_path, ctx_conf)
+    # Replay under another campaign hash does not match the
+    # official export identity.
+    receipt = json.loads(receipt_lines[0])
+    receipt["campaign_hash"] = "2" * 64
+    replayed = tmp_path / "registry-replayed.jsonl"
+    replayed.write_text("\n".join(
+        [line for line in lines if '"export_receipt"' not in line]
+        + [json.dumps(receipt)]) + "\n")
+    ctx_replay = dict(ctx, registry_path=str(replayed))
+    with pytest.raises(ValueError, match="no export receipt"):
+        _score_official(tmp_path, manifest_path, cache_dir,
+                        gen_path, ctx_replay)
+
+
+def test_second_different_export_refused_at_export(tmp_path):
+    _m, manifest_path, cache_dir, out, _summary, ctx = \
+        _fixture_run(tmp_path)
+    _export_best(tmp_path, out, cache_dir, manifest_path, ctx)
+    # Identical re-export is idempotent.
+    _export_best(tmp_path, out, cache_dir, manifest_path, ctx,
+                 name="gen-again.npz")
+    # Editing the checkpoint generation steps (stored config
+    # hash unchanged) is refused against the registered config.
+    blob = torch.load(os.path.join(out, "best.pt"),
+                      weights_only=False)
+    blob["config"] = dict(blob["config"], gen_steps=999)
+    drifted = os.path.join(out, "drifted-best.pt")
+    torch.save(blob, drifted)
+    with pytest.raises(ValueError, match="drifts|gen_steps"):
+        export_npz(drifted, str(tmp_path / "gen-drift.npz"),
+                   seed=7, cache_dir=cache_dir,
+                   manifest_path=manifest_path,
+                   campaign=ctx["campaign"])
+
+
+def test_training_admission_recomputes_actual_arrays(tmp_path):
+    from flowforge.depth_models.data import (
+        load_train_val, split_fingerprint)
+    from flowforge.depth_models.models import build_model
+    from flowforge.depth_models.train import _campaign_admission
+    _m, manifest_path, cache_dir, _out, _summary, ctx = \
+        _fixture_run(tmp_path)
+    cfg = _cfg(max_steps=2)
+    cfg["arch"] = "flow"
+    model_config = build_model("flow", **TINY).config()
+    manifest_sha = ctx["campaign"]["split_manifest_sha256"]
+
+    def admission(train_split, val_split):
+        return _campaign_admission(
+            ctx["campaign"], cfg, model_config, "official",
+            manifest_sha, train_split, val_split)
+
+    train_split, val_split = load_train_val(
+        cache_dir=cache_dir, manifest_path=manifest_path)
+    approved, _ = admission(train_split, val_split)
+    assert approved
+    mutations = []
+    for split_name in ("train", "val"):
+        for field in ("regimes", "windows", "window_ids",
+                      "conditioning_hash",
+                      "ordered_window_ids_hash"):
+            mutations.append((split_name, field))
+    for split_name, field in mutations:
+        train_split, val_split = load_train_val(
+            cache_dir=cache_dir, manifest_path=manifest_path)
+        split = train_split if split_name == "train" else val_split
+        entry = split["BTCUSDT"]
+        if field in ("regimes", "windows"):
+            entry[field] = entry[field].copy()
+            entry[field].flat[0] += 123.0
+        elif field == "window_ids":
+            entry[field] = list(entry[field])
+            entry[field][0] = entry[field][0] + "-altered"
+        else:
+            entry[field] = "0" * 64
+        with pytest.raises(ValueError):
+            admission(train_split, val_split)
+        if field in ("window_ids", "conditioning_hash",
+                      "ordered_window_ids_hash"):
+            with pytest.raises(ValueError):
+                split_fingerprint(split)

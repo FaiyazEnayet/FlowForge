@@ -11,10 +11,15 @@ Examples:
       --cache-dir depth-cache
 
 Official synthetic scoring requires the sidecar manifest written
-beside the generated npz (gen.npz.manifest.json) and rejects
-unpaired or mismatched conditioning. Without --official, scoring
-is exploratory and labeled as such in the report. Raw recorded
-data is read locally and never copied into outputs.
+beside the generated npz (gen.npz.manifest.json), the selection
+artifact beside it, the approved campaign manifest, the campaign
+evidence ledger, and the run registry (--export-registry)
+retaining the export receipt appended at export time. The
+receipt binds the generated arrays and generation settings to
+the selected checkpoint; substituting arrays and updating
+sidecar digests is rejected against it. Without --official,
+scoring is exploratory and labeled as such in the report. Raw
+recorded data is read locally and never copied into outputs.
 """
 
 from __future__ import annotations
@@ -38,9 +43,11 @@ from .data import (EXTRACTION_REVISION, FEATURE_NAMES, HISTORY,
 from .campaign import (
     GENERATED_SIDECAR_SCHEMA, LEDGER_SCHEMA,
     SIDECAR_REQUIRED_FIELDS, append_ledger, array_fingerprint,
-    campaign_hash, is_genuine_int, is_hex64, load_campaign,
+    campaign_hash, campaign_problems, export_receipt_digest,
+    is_genuine_int, is_hex64, load_campaign,
     load_selection, protocol_hash, registered_experiment,
-    report_digest, selection_digest, selection_problems)
+    report_digest, selection_digest, selection_problems,
+    verify_export_receipt)
 from .metrics import METRIC_REVISION, projection_report, score_windows
 from .strict_json import dump_strict, loads_strict
 
@@ -294,7 +301,7 @@ def _campaign_admission_problems(campaign, manifest, identity,
     report here either: scorer and preflight derive admission
     from the same campaign manifest.
     """
-    problems = []
+    problems = campaign_problems(campaign)
     if protocol_hash() != campaign["protocol_hash"]:
         problems.append(
             "live protocol hash does not match the approved "
@@ -335,15 +342,24 @@ def _campaign_admission_problems(campaign, manifest, identity,
             "sidecar config_hash does not match the registered "
             "campaign configuration (selection population, "
             "budget, schedule, model overrides frozen)")
+    if registered is not None and sidecar.get("gen_steps") \
+            != registered["config"]["gen_steps"]:
+        problems.append(
+            f"sidecar gen_steps {sidecar.get('gen_steps')!r} "
+            "does not match the registered campaign generation "
+            f"steps {registered['config']['gen_steps']!r}; "
+            "generation settings are frozen per experiment")
     return problems
 
 
 
 def _score_synthetic(real_by_symbol, real_meta, identity,
                      synthetic_npz, official, campaign=None,
-                     train_identity=None, manifest=None):
+                     train_identity=None, manifest=None,
+                     export_registry_path=None):
     sidecar_path = synthetic_npz + ".manifest.json"
     sidecar = None
+    receipt_digest_value = None
     if os.path.exists(sidecar_path):
         with open(sidecar_path) as fh:
             sidecar = loads_strict(fh.read())
@@ -372,6 +388,24 @@ def _score_synthetic(real_by_symbol, real_meta, identity,
             problems += _campaign_admission_problems(
                 campaign, manifest, identity, train_identity,
                 sidecar)
+            # Independent export receipt retained in the run
+            # registry: the sidecar being scored must match the
+            # record appended at export time, array digests and
+            # generation settings included. Substituting arrays
+            # and updating sidecar digests fails here even when
+            # campaign and selection are untouched.
+            if not export_registry_path:
+                problems.append(
+                    "official scoring requires the run registry "
+                    "retaining the export receipt "
+                    "(--export-registry)")
+            else:
+                receipt, receipt_problems = verify_export_receipt(
+                    export_registry_path, sidecar)
+                problems += receipt_problems
+                if receipt is not None and not receipt_problems:
+                    receipt_digest_value = \
+                        export_receipt_digest(receipt)
             if problems:
                 raise ValueError(
                     "official scoring rejected: "
@@ -387,7 +421,7 @@ def _score_synthetic(real_by_symbol, real_meta, identity,
                     f"per real window; {symbol} has {len(gen)} "
                     f"generated vs {len(real)} real")
             results[symbol] = {"synthetic": score_windows(real, gen)}
-    return results, sidecar
+    return results, sidecar, receipt_digest_value
 
 
 def _check_test_authorization(manifest, split, authorization_path):
@@ -430,7 +464,8 @@ def run_benchmark(data_root, manifest_path, split="val", seed=0, jobs=1,
                   synthetic_npz=None, official=False,
                   confirmation_authorization=None,
                   campaign_manifest_path=None,
-                  evidence_ledger_path=None):
+                  evidence_ledger_path=None,
+                  export_registry_path=None):
     manifest = load_manifest(manifest_path)
     authorization = _check_test_authorization(
         manifest, split, confirmation_authorization)
@@ -459,18 +494,22 @@ def run_benchmark(data_root, manifest_path, split="val", seed=0, jobs=1,
             raise ValueError(
                 "official candidate scoring is registered on "
                 "the validation split only")
-        if not campaign_manifest_path or not evidence_ledger_path:
+        if not campaign_manifest_path or not evidence_ledger_path \
+                or not export_registry_path:
             raise ValueError(
                 "official scoring requires the approved "
-                "campaign manifest (--campaign-manifest) and "
-                "the campaign evidence ledger "
-                "(--evidence-ledger); admission is derived "
-                "from the campaign, not caller arguments")
+                "campaign manifest (--campaign-manifest), the "
+                "campaign evidence ledger (--evidence-ledger), "
+                "and the run registry retaining the export "
+                "receipt (--export-registry); admission is "
+                "derived from the campaign and retained "
+                "records, not caller arguments")
         campaign = load_campaign(campaign_manifest_path)
     real_by_symbol, real_meta = load(split)
     identity = _identity(manifest, split, real_meta, real_by_symbol,
                          max_per_symbol)
     sidecar = None
+    receipt_digest_value = None
     train_identity = None
     if synthetic_npz:
         if official:
@@ -478,10 +517,11 @@ def run_benchmark(data_root, manifest_path, split="val", seed=0, jobs=1,
             train_identity = _identity(
                 manifest, "train", train_meta, train_by_symbol,
                 max_per_symbol)
-        results, sidecar = _score_synthetic(
+        results, sidecar, receipt_digest_value = _score_synthetic(
             real_by_symbol, real_meta, identity, synthetic_npz,
             official, campaign=campaign,
-            train_identity=train_identity, manifest=manifest)
+            train_identity=train_identity, manifest=manifest,
+            export_registry_path=export_registry_path)
         scoring_mode = "official" if official else "exploratory"
         if official:
             # The report carries the actual sampling seed from the
@@ -549,6 +589,7 @@ def run_benchmark(data_root, manifest_path, split="val", seed=0, jobs=1,
         "manifest_rule": manifest.get("rule"),
         "conditioning": BASELINE_CONDITIONING,
         "synthetic_sidecar": sidecar,
+        "export_receipt_digest": receipt_digest_value,
         "campaign_hash": (campaign_hash(campaign)
                           if campaign is not None else None),
         "results": results,
@@ -563,6 +604,7 @@ def run_benchmark(data_root, manifest_path, split="val", seed=0, jobs=1,
             "schema": LEDGER_SCHEMA,
             "campaign_hash": report["campaign_hash"],
             "report_digest": report_digest(report),
+            "export_receipt_digest": receipt_digest_value,
             "experiment_id": sidecar["experiment_id"],
             "attempt_id": sidecar["attempt_id"],
             "lineage_id": sidecar["lineage_id"],
@@ -635,6 +677,10 @@ def main(argv=None):
     parser.add_argument("--evidence-ledger",
                         help="campaign evidence ledger JSONL, "
                              "required with --official")
+    parser.add_argument("--export-registry",
+                        help="run registry JSONL retaining the "
+                             "export receipt, required with "
+                             "--official")
     parser.add_argument("--out")
     parser.add_argument("--md")
     args = parser.parse_args(argv)
@@ -645,7 +691,8 @@ def main(argv=None):
         synthetic_npz=args.synthetic_npz, official=args.official,
         confirmation_authorization=args.confirmation_authorization,
         campaign_manifest_path=args.campaign_manifest,
-        evidence_ledger_path=args.evidence_ledger)
+        evidence_ledger_path=args.evidence_ledger,
+        export_registry_path=args.export_registry)
     if args.out:
         with open(args.out, "w") as fh:
             dump_strict(report, fh, indent=2)

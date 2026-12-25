@@ -221,19 +221,26 @@ Official training and export require the split manifest alongside
 the cache; manifest-free loading is explicitly exploratory only.
 
 Official synthetic scoring requires the approved campaign
-manifest and the campaign evidence ledger. Admission derives
-from the campaign alone: protocol hash (gate threshold and
-comparison rules inside), split manifest, train and validation
-array fingerprints, seed panel, sampling seed, and the frozen
-configuration for the run's architecture and training seed,
-checkpoint-selection population included. A cache that would
-fail preflight cannot produce an official report. Scoring also
+manifest, the campaign evidence ledger, and the run registry
+retaining the export receipt. Admission derives from the
+campaign alone: protocol hash (gate threshold, comparison
+rules, and admission source inside; every admission entrypoint
+requires the frozen protocol to equal the live decision rule),
+split manifest, train and validation array fingerprints
+recomputed from the actual arrays and window ids, seed panel,
+sampling seed, and the frozen configuration for the run's
+architecture and training seed, checkpoint-selection population
+and generation steps included. A cache that would fail
+preflight cannot produce an official report. Scoring also
 requires the complete sidecar (schema
 flowforge-depth-generated-v4) and the independent selection
 artifact beside the export, cross-checked field by field, so a
-post-export sidecar edit cannot upgrade checkpoint role. The
-scorer appends the report digest to the evidence ledger before
-returning the report. The gate consumes complete scorer-schema
+post-export sidecar edit cannot upgrade checkpoint role, and
+verifies the export exactly against the receipt appended to
+the run registry at export time, so substituting generated
+arrays and updating sidecar digests is rejected. The scorer
+appends the report digest and export receipt digest to the
+evidence ledger before returning the report. The gate consumes complete scorer-schema
 reports, selection artifacts, and ledger entries; derives
 panel, sampling seed, configurations, baseline identity, and
 fingerprints from the campaign with no caller duplicates;

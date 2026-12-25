@@ -30,12 +30,15 @@ import numpy as np
 import torch
 
 from ..bench.campaign import (
-    GENERATED_SIDECAR_SCHEMA, SELECTION_SCHEMA, array_fingerprint,
+    EXPERIMENT_CONFIG_KEYS, GENERATED_SIDECAR_SCHEMA,
+    SELECTION_SCHEMA, array_fingerprint,
     campaign_hash, campaign_problems, experiment_config_hash,
-    is_genuine_int, load_campaign, registered_experiment,
-    selection_digest)
+    export_receipt_digest, export_receipt_key,
+    export_receipt_problems, is_genuine_int, load_campaign,
+    load_export_receipts, make_export_receipt,
+    registered_experiment, selection_digest)
 from ..bench.data import (EXTRACTION_REVISION, array_digest,
-                          canonical_json_sha256)
+                          canonical_json_sha256, ordered_ids_hash)
 from ..bench.metrics import METRIC_REVISION, projection_report, \
     score_windows
 from ..bench.strict_json import dumps_strict, loads_strict
@@ -295,18 +298,43 @@ def _restore_rng(state, batcher):
 
 
 def _split_array_fingerprint(split_data, split_name, manifest_sha):
-    """Campaign array fingerprint from loaded split entries."""
+    """Campaign array fingerprint from loaded split entries.
+
+    Every component is recomputed from the actual arrays and
+    window ids in memory, never read from stored metadata
+    hashes: mutating a regime value or a window id after
+    loading changes the fingerprint and fails campaign
+    admission before optimization. Stored hashes, when
+    present, must agree with the recomputed values.
+    """
+    ids_hash, conditioning_hash = {}, {}
+    for symbol, entry in split_data.items():
+        if "window_ids" not in entry:
+            raise ValueError(
+                f"{split_name} {symbol} entry carries no window "
+                "ids; campaign admission recomputes the ordered "
+                "id hash from the ids themselves and never "
+                "trusts a stored hash")
+        ids_hash[symbol] = ordered_ids_hash(entry["window_ids"])
+        conditioning_hash[symbol] = array_digest(entry["regimes"])
+        for field, recomputed in (
+                ("ordered_window_ids_hash", ids_hash[symbol]),
+                ("conditioning_hash", conditioning_hash[symbol])):
+            stored = entry.get(field)
+            if stored is not None and stored != recomputed:
+                raise ValueError(
+                    f"{split_name} {symbol} stored {field} does "
+                    "not match the value recomputed from the "
+                    "actual arrays and window ids; altered "
+                    "conditioning or identities cannot enter "
+                    "campaign training under a stale hash")
     identity = {
         "manifest_sha256": manifest_sha,
         "split": split_name,
         "extraction_revision": EXTRACTION_REVISION,
         "symbols": sorted(split_data),
-        "ordered_window_ids_hash": {
-            s: e["ordered_window_ids_hash"]
-            for s, e in split_data.items()},
-        "conditioning_hash": {
-            s: e["conditioning_hash"]
-            for s, e in split_data.items()},
+        "ordered_window_ids_hash": ids_hash,
+        "conditioning_hash": conditioning_hash,
         "target_array_hash": {
             s: array_digest(e["windows"])
             for s, e in split_data.items()},
@@ -395,7 +423,13 @@ def build_selection_artifact(run_dir):
             or terminal.get("experiment_id") \
             != summary["experiment_id"] \
             or terminal.get("attempt_id") != summary["attempt_id"] \
-            or terminal.get("best_step") != summary["best_step"]:
+            or terminal.get("best_step") != summary["best_step"] \
+            or terminal.get("config_hash") \
+            != summary.get("config_hash") \
+            or terminal.get("campaign_hash") \
+            != summary.get("campaign_hash") \
+            or terminal.get("selected_experiment_id") \
+            != summary.get("selected_experiment_id"):
         raise ValueError(
             "registry terminal event does not match the run "
             "summary; selection cannot be established")
@@ -524,6 +558,11 @@ def train(cfg, train_split, val_split, out_dir, resume=None,
             raise ValueError(
                 "resume data fingerprint mismatch; the dataset or "
                 "normalizer changed since the checkpoint")
+        if blob["model_config"] != model.config():
+            raise ValueError(
+                "resume model configuration mismatch: checkpoint "
+                f"{blob['model_config']!r} vs requested "
+                f"{model.config()!r}")
         if blob["symbols"] != batcher.symbols:
             raise ValueError("resume symbol list mismatch")
         if blob["input_mode"] != input_mode \
@@ -816,12 +855,20 @@ def export_npz(checkpoint, out_path, n_per_symbol=None, seed=0,
     fingerprints are verified against the supplied data, so a
     checkpoint trained elsewhere cannot acquire this dataset's
     provenance. The sidecar (out_path + ".manifest.json", schema
-    flowforge-depth-generated-v3) binds the stored arrays by
+    flowforge-depth-generated-v4) binds the stored arrays by
     digest to the split manifest, ordered window ids, conditioning
     hash, checkpoint hash, experiment and lineage identity, config
-    hash, and sampling seed. Official benchmark scoring rejects
-    exports whose sidecar is incomplete or whose arrays were
-    reordered or modified after export.
+    hash, and sampling seed. For a selected best checkpoint, an
+    export receipt binding the generated-array digests,
+    generation configuration, selection and campaign digests,
+    and the canonical sidecar digest is appended to the run
+    registry before the export files are written; official
+    scoring verifies the export against that independently
+    retained receipt, so substituting arrays and updating
+    sidecar digests after export is rejected. A second,
+    different export under the same campaign, sampling seed,
+    and conditioning source is refused: the first retained
+    receipt is authoritative.
     """
     if regime_source not in ("val", "train"):
         raise ValueError(f"unknown regime_source {regime_source!r}")
@@ -861,6 +908,27 @@ def export_npz(checkpoint, out_path, n_per_symbol=None, seed=0,
             raise ValueError(
                 "export rejected: checkpoint configuration is "
                 "not the registered campaign configuration")
+        # The checkpoint's actual configuration, not only its
+        # stored hash, must match the registered experiment:
+        # editing gen_steps or any frozen key inside the
+        # checkpoint cannot ride on an unchanged config_hash.
+        drifted = [key for key in EXPERIMENT_CONFIG_KEYS
+                   if cfg.get(key) != registered["config"][key]]
+        if drifted or blob["model_config"] \
+                != registered["model_config"] \
+                or bool(cfg.get("grad_checkpointing", False)) \
+                != registered["grad_checkpointing"]:
+            raise ValueError(
+                "export rejected: checkpoint configuration "
+                f"drifts from the registered campaign "
+                f"configuration on {drifted or 'model_config'}; "
+                "generation settings are frozen per experiment")
+    if cfg.get("seed") != blob["training_seed"] \
+            or cfg.get("arch") != blob["model_config"].get("arch"):
+        raise ValueError(
+            "export rejected: checkpoint config seed/arch does "
+            "not match its recorded training seed and model "
+            "configuration")
     if blob["checkpoint_role"] == "best":
         # Bind admission to the registered selected checkpoint:
         # the run summary beside best.pt must name this exact
@@ -959,17 +1027,40 @@ def export_npz(checkpoint, out_path, n_per_symbol=None, seed=0,
         regimes_by_symbol=regimes, return_raw=True)
     stored = {s: gen_pairs[s][1].astype(np.float32)
               for s in SYMBOLS if s in gen_pairs}
-    np.savez_compressed(out_path, **stored)
     with open(checkpoint, "rb") as fh:
         checkpoint_hash = hashlib.sha256(fh.read()).hexdigest()
     manifest_sha = None
     ids_hash, conditioning_hash = {}, {}
     if not fixture:
+        # Recompute identity hashes from the actual window ids
+        # and regime arrays being conditioned on; stored entry
+        # hashes must agree, never substitute for them.
+        manifest_sha = export_manifest_sha
         for symbol, entry in val_split.items():
-            manifest_sha = entry.get("provenance", {}).get(
-                "manifest_sha256")
-            ids_hash[symbol] = entry.get("ordered_window_ids_hash")
-            conditioning_hash[symbol] = entry.get("conditioning_hash")
+            if "window_ids" not in entry:
+                raise ValueError(
+                    f"export rejected: {symbol} validation entry "
+                    "carries no window ids; identity is "
+                    "recomputed from the ids themselves")
+            ids_hash[symbol] = ordered_ids_hash(
+                entry["window_ids"])
+            conditioning_hash[symbol] = array_digest(
+                entry["regimes"])
+            for field, recomputed in (
+                    ("ordered_window_ids_hash", ids_hash[symbol]),
+                    ("conditioning_hash",
+                     conditioning_hash[symbol])):
+                stored_hash = entry.get(field)
+                if stored_hash is not None \
+                        and stored_hash != recomputed:
+                    raise ValueError(
+                        f"export rejected: {symbol} stored "
+                        f"{field} does not match the actual "
+                        "validation arrays and window ids")
+            if entry.get("manifest_sha256") != manifest_sha:
+                raise ValueError(
+                    f"export rejected: {symbol} manifest identity "
+                    "does not match the export ancestry")
     exact_pairing = regime_source == "val" and all(
         counts[s] == len(val_split[s]["windows"]) for s in stored)
     sidecar = {
@@ -1011,6 +1102,39 @@ def export_npz(checkpoint, out_path, n_per_symbol=None, seed=0,
             s: projection_report(pair[0], pair[1])
             for s, pair in gen_pairs.items()},
     }
+    if selection is not None:
+        # Retain the export receipt in the run registry before
+        # writing any export file. The scorer verifies the
+        # bundle against this record, so arrays substituted
+        # after export cannot acquire official status by
+        # updating sidecar digests. The first receipt under an
+        # export identity is authoritative: an identical
+        # re-export is idempotent, a different one is refused.
+        receipt = make_export_receipt(sidecar)
+        problems = export_receipt_problems(receipt)
+        if problems:
+            raise ValueError(
+                "export rejected: export receipt invalid: "
+                + "; ".join(problems))
+        run_dir = os.path.dirname(os.path.realpath(checkpoint))
+        registry_path = os.path.join(run_dir, "registry.jsonl")
+        existing = [r for r in load_export_receipts(registry_path)
+                    if export_receipt_key(r)
+                    == export_receipt_key(receipt)]
+        if any(export_receipt_digest(r)
+               != export_receipt_digest(receipt)
+               for r in existing):
+            raise ValueError(
+                "export rejected: the run registry already "
+                "retains a different export receipt for this "
+                "experiment, checkpoint, campaign, sampling "
+                "seed, and conditioning source; the first "
+                "retained export is authoritative and a second, "
+                "different export cannot acquire official "
+                "status")
+        if not existing:
+            _registry(run_dir, receipt)
+    np.savez_compressed(out_path, **stored)
     with open(out_path + ".manifest.json", "w") as fh:
         fh.write(dumps_strict(sidecar, indent=2) + "\n")
     selection_out = out_path + ".selection.json"

@@ -489,3 +489,67 @@ campaign approval is human, wholesale fabrication of all
 evidence artifacts together is not code-detectable, filesystem
 path trust is operational, CUDA AMP resume remains unverified,
 and historical test non-access is not provable by code.
+
+## Fifth audit (head 9b0182a): live protocol, export receipt, actual arrays
+
+The fifth audit verified duplicate-evidence, exploratory-plus-
+manifest, selection-population, and resume fixes, and reproduced
+three remaining admission defects. Each fixture was reproduced
+against 9b0182a, then flipped to rejection.
+
+P0.1: the gate accepted a campaign whose frozen protocol no
+longer matched the live decision rule; relaxing the live
+relative-improvement threshold flipped a narrow miss from
+do_not_scale to scale under an unchanged campaign hash. Fix:
+campaign_problems, shared by preflight, training, export,
+scoring, and the gate, now requires the frozen protocol hash
+to equal the live protocol built from current decision
+constants, comparison rules (noninferiority margin explicit),
+revisions, and a hash of the bench admission source, so editing
+decision logic after approval fails admission before any
+numerical evaluation. Test:
+test_gate_rejects_live_protocol_drift_before_decision.
+
+P0.2: generated arrays could be substituted before official
+scoring by updating sidecar digests, and sidecar gen_steps
+could be edited from the registered 20 to 999. Fix: export
+appends an export receipt to the run registry before writing
+any export file, binding campaign and selection digests,
+checkpoint SHA-256, sampling seed, generation configuration,
+generated-array digests, and the canonical sidecar digest. The
+scorer requires the run registry (--export-registry) and
+verifies the export exactly against the retained receipt
+before appending its evidence-ledger entry, which now also
+binds the receipt digest; the gate verifies that binding and
+the registered gen_steps. The first receipt under an export
+identity is authoritative: identical re-export is idempotent,
+a different one is refused at export, and missing, conflicting,
+or replayed receipts are rejected at scoring. Checkpoint
+configuration is also verified field by field against the
+registered experiment at export, not only by its stored hash.
+Tests: test_substituted_arrays_updated_sidecar_digests_rejected,
+test_edited_gen_steps_and_selection_copy_rejected,
+test_export_receipt_missing_conflicting_and_replayed,
+test_second_different_export_refused_at_export,
+test_gate_rejects_gen_steps_drift_and_receipt_digest_edit.
+
+P1.1: training admission trusted cached conditioning hashes;
+mutating a validation regime after loading still admitted
+under the approved campaign hash. Fix: campaign array
+fingerprints and split fingerprints recompute conditioning and
+ordered window id hashes from the actual regime arrays and
+window ids in memory, stored hashes must agree with the
+recomputed values, and export recomputes its sidecar identity
+the same way. Mutating train or validation regimes, windows,
+window ids, or stored hashes after loading fails admission
+before optimization. Test:
+test_training_admission_recomputes_actual_arrays.
+
+Extraction, metrics, architectures, and baseline results remain
+frozen: populations train 5,208 and validation 1,380 per symbol,
+all 16 composites unchanged, test untouched. The campaign
+candidate was regenerated after these fixes; its protocol hash
+changed because the protocol identity now binds the admission
+source and explicit comparison margins, so the candidate hash
+changed with it. Approval remains the owner's decision.
+Residual limits are stated in docs/depth-official-path.md.

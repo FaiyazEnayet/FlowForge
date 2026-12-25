@@ -8,8 +8,12 @@ seed, or identity arguments that could disagree with it.
 
 Every candidate report must carry the complete scorer schema,
 match its independent selection artifact and evidence-ledger
-entry, use a distinct registered experiment, and match the
-campaign configuration for its architecture and training seed.
+entry (export receipt digest included), use a distinct
+registered experiment, and match the campaign configuration
+for its architecture and training seed, generation steps
+included. Campaign admission itself requires the frozen
+protocol to equal the live decision rule, so an edited
+threshold is rejected before any numerical evaluation.
 The baseline must be the exact approved report, training
 identity included. The purely numerical comparison lives in
 evaluate_gate_numerical; its output is labeled numerical-only
@@ -435,7 +439,7 @@ def _report_problems(report, label, expected_mode):
                "excluded_windows_no_clean_history",
                "reconciliation", "window_steps", "step_seconds",
                "features", "manifest_rule", "conditioning",
-               "runtime_seconds"}
+               "export_receipt_digest", "runtime_seconds"}
     extra = sorted(set(report) - allowed)
     if extra:
         problems.append(f"{label} report has unknown fields "
@@ -466,6 +470,18 @@ def _report_problems(report, label, expected_mode):
         problems.append(
             f"{label} report seed {report.get('seed')!r} is not "
             "a genuine integer sampling seed")
+    if expected_mode == "official" and not is_hex64(
+            report.get("export_receipt_digest")):
+        problems.append(
+            f"{label} report export_receipt_digest is missing "
+            "or malformed; official evidence must bind the "
+            "export receipt the scorer verified in the run "
+            "registry")
+    if expected_mode != "official" \
+            and report.get("export_receipt_digest") is not None:
+        problems.append(
+            f"{label} report carries an export_receipt_digest "
+            "but is not an official candidate report")
     identity = report.get("identity")
     if not isinstance(identity, dict):
         problems.append(f"{label} report identity is missing")
@@ -832,6 +848,15 @@ def evaluate_gate(candidate_reports, baseline_report, campaign,
                 "registered campaign configuration for seed "
                 f"{seed} (selection population, budget, "
                 "schedule, and model overrides are frozen)")
+        if registered is not None and sidecar.get("gen_steps") \
+                != registered["config"]["gen_steps"]:
+            problems.append(
+                f"candidate gen_steps {sidecar.get('gen_steps')!r} "
+                "does not match the registered campaign "
+                f"generation steps "
+                f"{registered['config']['gen_steps']!r} for seed "
+                f"{seed}; generation settings are frozen per "
+                "experiment")
         for field in seen:
             value = sidecar.get(field)
             if value in seen[field]:
@@ -876,6 +901,8 @@ def evaluate_gate(candidate_reports, baseline_report, campaign,
         else:
             expected_entry = {
                 "campaign_hash": approved_hash,
+                "export_receipt_digest":
+                    report.get("export_receipt_digest"),
                 "experiment_id": sidecar.get("experiment_id"),
                 "attempt_id": sidecar.get("attempt_id"),
                 "lineage_id": sidecar.get("lineage_id"),

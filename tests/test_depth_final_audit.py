@@ -783,7 +783,9 @@ def _score_official(ctx, gen_path=None):
         cache_dir=ctx["cache_dir"],
         synthetic_npz=gen_path or ctx["gen_path"], official=True,
         campaign_manifest_path=ctx["campaign_path"],
-        evidence_ledger_path=ctx["ledger_path"])
+        evidence_ledger_path=ctx["ledger_path"],
+        export_registry_path=os.path.join(ctx["out"],
+                                          "registry.jsonl"))
 
 
 def _copy_export(ctx, tmp_path, mutate_arrays=None, mutate_sidecar=None):

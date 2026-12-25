@@ -44,17 +44,38 @@ def split_regimes(split):
 
 
 def split_fingerprint(split):
-    """Content fingerprint of a split: array digests plus provenance."""
+    """Content fingerprint of a split: array digests plus provenance.
+
+    The ordered window id hash is recomputed from the actual
+    window ids when they are present; a stored hash that
+    disagrees with the ids is rejected rather than trusted,
+    so mutating ids or conditioning after loading changes or
+    breaks the fingerprint instead of riding on stale metadata.
+    """
     payload = {}
     for symbol in sorted(split):
         entry = split[symbol]
+        ids_hash = entry.get("ordered_window_ids_hash")
+        if "window_ids" in entry:
+            recomputed = ordered_ids_hash(entry["window_ids"])
+            if ids_hash is not None and ids_hash != recomputed:
+                raise ValueError(
+                    f"{symbol} stored ordered_window_ids_hash "
+                    "does not match its actual window ids")
+            ids_hash = recomputed
+        conditioning = array_digest(entry["regimes"])
+        stored_conditioning = entry.get("conditioning_hash")
+        if stored_conditioning is not None \
+                and stored_conditioning != conditioning:
+            raise ValueError(
+                f"{symbol} stored conditioning_hash does not "
+                "match its actual regime array")
         payload[symbol] = {
             "windows": array_digest(entry["windows"]),
-            "regimes": array_digest(entry["regimes"]),
+            "regimes": conditioning,
             "provenance_manifest_sha256": entry.get(
                 "provenance", {}).get("manifest_sha256"),
-            "ordered_window_ids_hash": entry.get(
-                "ordered_window_ids_hash"),
+            "ordered_window_ids_hash": ids_hash,
         }
     return canonical_json_sha256(payload)
 

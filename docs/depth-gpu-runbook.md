@@ -111,22 +111,30 @@ or refuses to resume.
 
     python -m flowforge.depth_models generate --checkpoint runs/flow-seed0/best.pt --cache-dir depth-cache --manifest depth-cache/split-manifest.json --campaign-manifest depth-cache/campaign-manifest.json --seed 0 --out runs/gen-flow.npz
     python -m flowforge.depth_models generate --checkpoint runs/transformer-seed0/best.pt --cache-dir depth-cache --manifest depth-cache/split-manifest.json --campaign-manifest depth-cache/campaign-manifest.json --seed 0 --out runs/gen-transformer.npz
-    python -m flowforge.bench --data-root . --manifest depth-cache/split-manifest.json --split val --cache-dir depth-cache --synthetic-npz runs/gen-flow.npz --official --campaign-manifest depth-cache/campaign-manifest.json --evidence-ledger runs/evidence-ledger.jsonl --out runs/report-flow.json --md runs/leaderboard-flow.md
-    python -m flowforge.bench --data-root . --manifest depth-cache/split-manifest.json --split val --cache-dir depth-cache --synthetic-npz runs/gen-transformer.npz --official --campaign-manifest depth-cache/campaign-manifest.json --evidence-ledger runs/evidence-ledger.jsonl --out runs/report-transformer.json --md runs/leaderboard-transformer.md
+    python -m flowforge.bench --data-root . --manifest depth-cache/split-manifest.json --split val --cache-dir depth-cache --synthetic-npz runs/gen-flow.npz --official --campaign-manifest depth-cache/campaign-manifest.json --evidence-ledger runs/evidence-ledger.jsonl --export-registry runs/flow-seed0/registry.jsonl --out runs/report-flow.json --md runs/leaderboard-flow.md
+    python -m flowforge.bench --data-root . --manifest depth-cache/split-manifest.json --split val --cache-dir depth-cache --synthetic-npz runs/gen-transformer.npz --official --campaign-manifest depth-cache/campaign-manifest.json --evidence-ledger runs/evidence-ledger.jsonl --export-registry runs/transformer-seed0/registry.jsonl --out runs/report-transformer.json --md runs/leaderboard-transformer.md
 
 Generation first verifies the checkpoint training, validation,
 and normalizer fingerprints against the supplied data and the
-campaign configuration, then writes a sidecar v4 beside each npz
-(gen-flow.npz.manifest.json) plus the independent selection
-artifact (gen-flow.npz.selection.json). The sampling seed must
-equal the campaign sampling seed (0 in the candidate campaign).
-Generate only from best.pt, the registered selected checkpoint:
-official scoring rejects last.pt exports, post-export sidecar
-edits, exploratory ancestry, reordered or modified arrays,
-incomplete sidecars, fixture exports, tiled conditioning, and
-caches that would fail preflight. Scoring appends each report
-digest to runs/evidence-ledger.jsonl; keep that file with the
-campaign record and send it back with the reports.
+campaign configuration, appends an export receipt binding the
+generated arrays and generation settings to the run registry
+(runs/flow-seed0/registry.jsonl), then writes a sidecar v4 beside
+each npz (gen-flow.npz.manifest.json) plus the independent
+selection artifact (gen-flow.npz.selection.json). The sampling
+seed must equal the campaign sampling seed (0 in the candidate
+campaign). Generate only from best.pt, the registered selected
+checkpoint: official scoring rejects last.pt exports, post-export
+sidecar edits, substituted arrays even with updated sidecar
+digests, edited generation settings, exploratory ancestry,
+reordered or modified arrays, incomplete sidecars, fixture
+exports, tiled conditioning, and caches that would fail
+preflight. Scoring verifies each export against the receipt in
+its run registry and appends each report digest and receipt
+digest to runs/evidence-ledger.jsonl; keep that file and the run
+registries with the campaign record and send them back with the
+reports. Export each registered checkpoint once under the
+campaign seed: the first retained receipt is authoritative and
+a second, different export is refused.
 
 ## 7. Send back
 
@@ -139,6 +147,8 @@ campaign record and send it back with the reports.
     runs/evidence-ledger.jsonl
     runs/flow-seed0/selection.json
     runs/transformer-seed0/selection.json
+    runs/flow-seed0/registry.jsonl
+    runs/transformer-seed0/registry.jsonl
     runs/leaderboard-flow.md
     runs/leaderboard-transformer.md
 
