@@ -1,0 +1,550 @@
+"""Single authoritative admission path for official depth results.
+
+The approved campaign manifest is the one source from which the
+gate, scorer, and preflight derive the registered seed panel,
+sampling seed, candidate architectures, allowed experiment
+configurations, baseline identity, and data fingerprints.
+Caller-supplied duplicates of those facts do not exist in the
+official APIs: there is no panel argument, no sampling-seed
+argument, and no detached identity argument to disagree with the
+manifest.
+
+Evidence chain, each link independent of the next artifact it
+checks:
+
+- campaign manifest (approved, frozen): protocol hash, split
+  manifest SHA-256, train/validation array fingerprints, approved
+  baseline report file SHA-256 and canonical digest, seed panel,
+  sampling seed, and one allowed configuration per
+  (architecture, training seed) experiment.
+- selection artifact (written by training from summary plus
+  registry): the registered selected checkpoint identity.
+- export sidecar: generated arrays bound to checkpoint, selection
+  digest, campaign hash, and configuration hash.
+- scoring report: produced only after campaign admission of the
+  caches, cross-checked against the selection artifact.
+- evidence ledger: scorer appends the report digest and run
+  identity; the gate verifies every admitted report against it.
+
+Generating a campaign manifest produces a candidate. It becomes
+the frozen registration only when approved and kept unchanged;
+nothing here approves its own anchor.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+
+from .data import (EXTRACTION_REVISION, FEATURE_NAMES, HISTORY,
+                   REGIME_NAMES, WINDOW, canonical_json_sha256)
+from .metrics import METRIC_REVISION
+from .strict_json import dumps_strict, loads_strict
+
+CAMPAIGN_SCHEMA = "flowforge-depth-campaign-v2"
+SELECTION_SCHEMA = "flowforge-depth-selection-v1"
+LEDGER_SCHEMA = "flowforge-depth-evidence-ledger-v1"
+GENERATED_SIDECAR_SCHEMA = "flowforge-depth-generated-v4"
+
+PRIMARY_RETRIEVAL = "causal_regime_retrieval"
+REQUIRED_BASELINES = ("chunk_copy", "persistence", PRIMARY_RETRIEVAL)
+REQUIRED_SYMBOLS = ("BTCUSDT", "ETHUSDT")
+CANDIDATE_ARCHS = ("flow", "transformer")
+EXPECTED_SPLIT = "val"
+# The registered resource decision rule. It lives here, inside
+# the frozen protocol identity below, and the gate reads this
+# exact value: changing the threshold changes the protocol hash
+# and fails preflight against an approved campaign.
+RELATIVE_IMPROVEMENT = 0.05
+
+# Training configuration keys frozen per campaign experiment.
+# Mirrors depth_models.train.DEFAULTS; a test pins the equality
+# so the two cannot drift apart silently.
+EXPERIMENT_CONFIG_KEYS = (
+    "batch_size", "lr", "max_steps", "max_minutes", "eval_every",
+    "eval_windows", "patience", "checkpoint_minutes", "seed",
+    "gen_steps")
+DEFAULT_EXPERIMENT_CONFIG = {
+    "batch_size": 64, "lr": 2e-4, "max_steps": 8000,
+    "max_minutes": 300.0, "eval_every": 1000, "eval_windows": 0,
+    "patience": 4, "checkpoint_minutes": 15.0, "seed": 0,
+    "gen_steps": 20}
+# Mirrors depth_models.models.build_model defaults; pinned by test.
+DEFAULT_MODEL_CONFIGS = {
+    "flow": {"arch": "flow", "channels": 256, "blocks": 8,
+             "cond_dim": 128},
+    "transformer": {"arch": "transformer", "d_model": 256,
+                    "layers": 6, "heads": 8, "cond_dim": 128},
+}
+
+CAMPAIGN_REQUIRED_FIELDS = (
+    "schema", "protocol_hash", "split_manifest_sha256",
+    "train_array_fingerprint", "val_array_fingerprint",
+    "baseline_report_sha256", "baseline_report_digest",
+    "registered_seeds", "sampling_seed", "candidate_archs",
+    "experiments")
+
+SELECTION_REQUIRED_FIELDS = (
+    "schema", "experiment_id", "attempt_id", "lineage_id",
+    "training_seed", "arch", "input_mode",
+    "training_manifest_sha256", "data_fingerprint", "config_hash",
+    "campaign_hash", "selected_step",
+    "selected_checkpoint_sha256", "checkpoint_role")
+
+# Complete sidecar schema required for official scoring and for
+# gate admission: one definition, shared by scorer and gate, so
+# the gate cannot accept a report the scorer would refuse.
+SIDECAR_REQUIRED_FIELDS = (
+    "schema", "condition_source", "manifest_sha256",
+    "ordered_window_ids_hash", "conditioning_hash",
+    "checkpoint_sha256", "checkpoint_step", "experiment_id",
+    "attempt_id", "lineage_id", "generator_config_hash",
+    "config_hash", "campaign_hash", "selection_digest",
+    "data_fingerprint", "sampling_seed", "gen_steps",
+    "number_of_windows", "array_digests", "tiled_conditioning",
+    "fixture", "projection_report", "symbols", "metric_revision",
+    "extraction_revision", "input_mode", "export_input_mode",
+    "training_manifest_sha256", "training_seed",
+    "checkpoint_role", "arch")
+
+
+def registered_protocol():
+    """Frozen protocol identity, built from live constants.
+
+    The gate decision constants and comparison rules are inside
+    the hash: editing the relative-improvement threshold, the
+    primary comparator, or a noninferiority rule changes the
+    protocol hash and fails preflight against the approved
+    campaign manifest.
+    """
+    return {
+        "metric_revision": METRIC_REVISION,
+        "extraction_revision": EXTRACTION_REVISION,
+        "window": WINDOW,
+        "history": HISTORY,
+        "features": list(FEATURE_NAMES),
+        "regimes": list(REGIME_NAMES),
+        "required_symbols": list(REQUIRED_SYMBOLS),
+        "required_baselines": list(REQUIRED_BASELINES),
+        "primary_retrieval": PRIMARY_RETRIEVAL,
+        "relative_improvement": RELATIVE_IMPROVEMENT,
+        "comparison_rules": {
+            "scopes": ["per_symbol", "pooled"],
+            "beat": ["chunk_copy", "persistence"],
+            "noninferior_to_primary": ["conditional", "temporal"],
+            "composite_relative_improvement_vs_primary":
+                RELATIVE_IMPROVEMENT,
+            "candidate_estimable_required": True,
+            "chunk_copy_and_primary_estimable_required": True,
+            "persistence_finite_numeric_required": True,
+            "seed_panel_exact_from_campaign": True,
+            "sampling_seed_from_campaign": True,
+        },
+    }
+
+
+# Kept as a live view for inspection; protocol_hash() rebuilds
+# from constants so a mutated threshold cannot hide.
+REGISTERED_PROTOCOL = registered_protocol()
+
+
+def protocol_hash():
+    return canonical_json_sha256(registered_protocol())
+
+
+def is_genuine_int(value):
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def is_hex64(value):
+    return isinstance(value, str) and len(value) == 64 and all(
+        c in "0123456789abcdef" for c in value)
+
+
+def array_fingerprint(identity):
+    """Fingerprint binding target values, ids, and conditioning."""
+    return canonical_json_sha256({
+        key: identity[key] for key in (
+            "manifest_sha256", "split", "extraction_revision",
+            "symbols", "ordered_window_ids_hash",
+            "conditioning_hash", "target_array_hash",
+            "windows_per_symbol")})
+
+
+def canonical_experiment_config(arch, cfg, model_config,
+                                grad_checkpointing=False):
+    """The exact configuration a campaign experiment freezes.
+
+    Includes the checkpoint-selection population (eval_windows),
+    budget, schedule, and model overrides: a run selected on a
+    validation subset hashes differently from a full-population
+    run and cannot enter a full-population campaign.
+    """
+    config = {}
+    for key in EXPERIMENT_CONFIG_KEYS:
+        if key not in cfg:
+            raise ValueError(
+                f"experiment config missing {key}; the registered "
+                "configuration is complete or it is not registered")
+        config[key] = cfg[key]
+    return {"arch": arch, "config": config,
+            "grad_checkpointing": bool(grad_checkpointing),
+            "model_config": dict(model_config)}
+
+
+def experiment_config_hash(arch, cfg, model_config,
+                           grad_checkpointing=False):
+    return canonical_json_sha256(canonical_experiment_config(
+        arch, cfg, model_config, grad_checkpointing))
+
+
+def default_experiment(arch, training_seed):
+    cfg = dict(DEFAULT_EXPERIMENT_CONFIG, seed=training_seed)
+    model_config = dict(DEFAULT_MODEL_CONFIGS[arch])
+    return {"arch": arch, "training_seed": training_seed,
+            "config": cfg, "grad_checkpointing": False,
+            "model_config": model_config,
+            "config_hash": experiment_config_hash(
+                arch, cfg, model_config)}
+
+
+def campaign_hash(campaign):
+    return canonical_json_sha256(campaign)
+
+
+def report_digest(report):
+    """Digest of a scoring report's evidence content.
+
+    runtime_seconds is operational metadata, not evidence, and
+    is excluded so rescoring the identical export reproduces
+    the identical digest. Every score, identity, sidecar, and
+    campaign field is inside the digest.
+    """
+    return canonical_json_sha256({
+        k: v for k, v in report.items()
+        if k != "runtime_seconds"})
+
+
+def selection_digest(selection):
+    return canonical_json_sha256(selection)
+
+
+def _experiment_problems(entry, campaign):
+    problems = []
+    if not isinstance(entry, dict):
+        return ["campaign experiment is not an object"]
+    for field in ("arch", "training_seed", "config",
+                  "grad_checkpointing", "model_config",
+                  "config_hash"):
+        if field not in entry:
+            problems.append(f"campaign experiment missing {field}")
+    extra = sorted(set(entry) - {"arch", "training_seed",
+                                 "config", "grad_checkpointing",
+                                 "model_config", "config_hash"})
+    if extra:
+        problems.append(
+            f"campaign experiment has unknown fields {extra}")
+    if problems:
+        return problems
+    arch, seed = entry["arch"], entry["training_seed"]
+    if arch not in CANDIDATE_ARCHS:
+        problems.append(f"campaign experiment arch {arch!r} is not "
+                        f"a registered architecture")
+    if not is_genuine_int(seed):
+        problems.append("campaign experiment training_seed is not "
+                        "a genuine integer")
+    config = entry["config"]
+    if not isinstance(config, dict) \
+            or set(config) != set(EXPERIMENT_CONFIG_KEYS):
+        problems.append(
+            "campaign experiment config must carry exactly the "
+            f"registered keys {list(EXPERIMENT_CONFIG_KEYS)}")
+        return problems
+    if config.get("seed") != seed or not is_genuine_int(
+            config.get("seed")):
+        problems.append(
+            "campaign experiment config seed does not match its "
+            "training_seed")
+    if not isinstance(entry["model_config"], dict) \
+            or entry["model_config"].get("arch") != arch:
+        problems.append("campaign experiment model_config arch "
+                        "mismatch")
+    for key in ("batch_size", "max_steps", "eval_every",
+                "patience", "gen_steps"):
+        if not is_genuine_int(config.get(key)) or config[key] <= 0:
+            problems.append(
+                f"campaign experiment config {key} must be a "
+                "positive genuine integer")
+    if not is_genuine_int(config.get("eval_windows")) \
+            or config["eval_windows"] < 0:
+        problems.append(
+            "campaign experiment config eval_windows must be a "
+            "non-negative genuine integer (0 is the full "
+            "selection population)")
+    for key in ("lr", "max_minutes"):
+        value = config.get(key)
+        if not isinstance(value, (int, float)) \
+                or isinstance(value, bool) or value <= 0 \
+                or value != value or value in (float("inf"),):
+            problems.append(
+                f"campaign experiment config {key} must be a "
+                "positive finite number")
+    value = config.get("checkpoint_minutes")
+    if not isinstance(value, (int, float)) \
+            or isinstance(value, bool) or value < 0 \
+            or value != value or value == float("inf"):
+        problems.append(
+            "campaign experiment config checkpoint_minutes must "
+            "be a non-negative finite number")
+    if isinstance(entry["model_config"], dict) and any(
+            not is_genuine_int(v) or v <= 0
+            for k, v in entry["model_config"].items()
+            if k != "arch"):
+        problems.append(
+            "campaign experiment model_config values must be "
+            "positive genuine integers")
+    if not isinstance(entry["grad_checkpointing"], bool):
+        problems.append("campaign experiment grad_checkpointing "
+                        "is not a boolean")
+    if not problems:
+        expected = experiment_config_hash(
+            arch, config, entry["model_config"],
+            entry["grad_checkpointing"])
+        if entry["config_hash"] != expected:
+            problems.append(
+                "campaign experiment config_hash does not match "
+                "its frozen configuration")
+    return problems
+
+
+def campaign_problems(campaign):
+    """Completeness and internal consistency of a campaign."""
+    if not isinstance(campaign, dict):
+        return ["campaign manifest is not an object"]
+    problems = [f"campaign manifest missing {field}"
+                for field in CAMPAIGN_REQUIRED_FIELDS
+                if field not in campaign]
+    extra = sorted(set(campaign) - set(CAMPAIGN_REQUIRED_FIELDS))
+    if extra:
+        problems.append(
+            f"campaign manifest has unknown fields {extra}; "
+            "the approved schema is exact")
+    if problems:
+        return problems
+    if campaign["schema"] != CAMPAIGN_SCHEMA:
+        problems.append(
+            f"campaign schema {campaign['schema']!r} is not "
+            f"{CAMPAIGN_SCHEMA!r}")
+    for field in ("protocol_hash", "split_manifest_sha256",
+                  "train_array_fingerprint",
+                  "val_array_fingerprint",
+                  "baseline_report_sha256",
+                  "baseline_report_digest"):
+        if not is_hex64(campaign[field]):
+            problems.append(f"campaign {field} is not a SHA-256")
+    seeds = campaign["registered_seeds"]
+    if not isinstance(seeds, list) or not seeds \
+            or len(set(seeds)) != len(seeds) or any(
+                not is_genuine_int(s) for s in seeds):
+        problems.append(
+            f"registered_seeds {seeds!r} must be a non-empty "
+            "list of unique genuine integers")
+        seeds = []
+    if not is_genuine_int(campaign["sampling_seed"]):
+        problems.append(
+            "campaign sampling_seed must be a genuine integer, "
+            "never None or a boolean")
+    archs = campaign["candidate_archs"]
+    if not isinstance(archs, list) or not archs \
+            or len(set(archs)) != len(archs) or any(
+                a not in CANDIDATE_ARCHS for a in archs):
+        problems.append(
+            f"candidate_archs {archs!r} must be a non-empty "
+            f"unique subset of {list(CANDIDATE_ARCHS)}")
+        archs = []
+    experiments = campaign["experiments"]
+    if not isinstance(experiments, list) or not experiments:
+        problems.append("campaign experiments must be a non-empty "
+                        "list")
+        return problems
+    seen = []
+    for entry in experiments:
+        problems += _experiment_problems(entry, campaign)
+        if isinstance(entry, dict):
+            seen.append((entry.get("arch"),
+                         entry.get("training_seed")))
+    if len(set(seen)) != len(seen):
+        problems.append("campaign experiments contain duplicate "
+                        "(arch, training_seed) entries")
+    expected = {(arch, seed) for arch in archs for seed in seeds}
+    if set(seen) != expected:
+        problems.append(
+            "campaign experiments must cover exactly candidate "
+            "archs x registered seeds; missing "
+            f"{sorted(expected - set(seen), key=str)}, extra "
+            f"{sorted(set(seen) - expected, key=str)}")
+    return problems
+
+
+def load_campaign(path):
+    with open(path) as fh:
+        campaign = loads_strict(fh.read())
+    problems = campaign_problems(campaign)
+    if problems:
+        raise ValueError("campaign manifest rejected: "
+                         + "; ".join(problems))
+    return campaign
+
+
+def registered_experiment(campaign, arch, training_seed):
+    for entry in campaign["experiments"]:
+        if entry["arch"] == arch \
+                and entry["training_seed"] == training_seed:
+            return entry
+    return None
+
+
+def selection_problems(selection):
+    if not isinstance(selection, dict):
+        return ["selection artifact is not an object"]
+    problems = [f"selection artifact missing {field}"
+                for field in SELECTION_REQUIRED_FIELDS
+                if field not in selection]
+    # summary_experiment_id/attempt_id are recorded when the
+    # selected checkpoint was inherited by an extended run.
+    extra = sorted(set(selection)
+                   - set(SELECTION_REQUIRED_FIELDS)
+                   - {"summary_experiment_id",
+                      "summary_attempt_id"})
+    if extra:
+        problems.append(
+            f"selection artifact has unknown fields {extra}")
+    if problems:
+        return problems
+    if selection["schema"] != SELECTION_SCHEMA:
+        problems.append(
+            f"selection schema {selection['schema']!r} is not "
+            f"{SELECTION_SCHEMA!r}")
+    if selection["checkpoint_role"] != "best":
+        problems.append("selection checkpoint_role is not 'best'")
+    if selection["input_mode"] != "official":
+        problems.append(
+            f"selection input_mode {selection['input_mode']!r} "
+            "is not 'official'")
+    if selection["arch"] not in CANDIDATE_ARCHS:
+        problems.append("selection arch is not registered")
+    if not is_genuine_int(selection["training_seed"]):
+        problems.append("selection training_seed is not a "
+                        "genuine integer")
+    if not is_genuine_int(selection["selected_step"]) \
+            or selection["selected_step"] < 0:
+        problems.append("selection selected_step is malformed")
+    for field in ("training_manifest_sha256", "config_hash",
+                  "campaign_hash", "selected_checkpoint_sha256"):
+        if not is_hex64(selection[field]):
+            problems.append(f"selection {field} is not a SHA-256")
+    for field in ("experiment_id", "attempt_id", "lineage_id"):
+        if not isinstance(selection[field], str) \
+                or not selection[field]:
+            problems.append(f"selection {field} is missing")
+    fingerprint = selection["data_fingerprint"]
+    if not isinstance(fingerprint, dict) or any(
+            not is_hex64(fingerprint.get(k))
+            for k in ("train", "val", "normalizer")):
+        problems.append(
+            "selection data_fingerprint must bind train, val, "
+            "and normalizer SHA-256 values")
+    return problems
+
+
+def load_selection(path):
+    with open(path) as fh:
+        selection = loads_strict(fh.read())
+    problems = selection_problems(selection)
+    if problems:
+        raise ValueError("selection artifact rejected: "
+                         + "; ".join(problems))
+    return selection
+
+
+def ledger_entry_problems(entry):
+    if not isinstance(entry, dict):
+        return ["evidence ledger entry is not an object"]
+    required = ("schema", "campaign_hash", "report_digest",
+                "experiment_id", "attempt_id", "lineage_id",
+                "training_seed", "arch", "checkpoint_sha256",
+                "selected_step", "selection_digest", "config_hash",
+                "sampling_seed")
+    problems = [f"evidence ledger entry missing {field}"
+                for field in required if field not in entry]
+    extra = sorted(set(entry) - set(required))
+    if extra:
+        problems.append(
+            f"evidence ledger entry has unknown fields {extra}")
+    if problems:
+        return problems
+    if entry["schema"] != LEDGER_SCHEMA:
+        problems.append("evidence ledger schema mismatch")
+    for field in ("campaign_hash", "report_digest",
+                  "checkpoint_sha256", "selection_digest",
+                  "config_hash"):
+        if not is_hex64(entry[field]):
+            problems.append(f"evidence ledger {field} is not a "
+                            "SHA-256")
+    if not is_genuine_int(entry["training_seed"]) \
+            or not is_genuine_int(entry["sampling_seed"]) \
+            or not is_genuine_int(entry["selected_step"]):
+        problems.append("evidence ledger seeds/step must be "
+                        "genuine integers")
+    return problems
+
+
+def load_ledger(path):
+    entries = []
+    if not os.path.exists(path):
+        return entries
+    with open(path) as fh:
+        for line in fh:
+            line = line.strip()
+            if line:
+                entries.append(loads_strict(line))
+    return entries
+
+
+def append_ledger(path, entry):
+    """Append one scorer-produced report to the evidence ledger.
+
+    Idempotent for the identical entry (rescoring the same
+    export reproduces the same report digest). A second,
+    different report for the same experiment or checkpoint is
+    refused: detached score edits cannot acquire a second
+    ledger identity.
+    """
+    problems = ledger_entry_problems(entry)
+    if problems:
+        raise ValueError("evidence ledger entry rejected: "
+                         + "; ".join(problems))
+    existing = load_ledger(path)
+    for old in existing:
+        if old == entry:
+            return entry
+        if old.get("report_digest") == entry["report_digest"]:
+            raise ValueError(
+                "evidence ledger already records this report "
+                "digest under different run identity")
+        if old.get("experiment_id") == entry["experiment_id"] \
+                or old.get("checkpoint_sha256") \
+                == entry["checkpoint_sha256"]:
+            raise ValueError(
+                "evidence ledger already records a different "
+                "report for this experiment/checkpoint; refusing "
+                "a second official identity for the same run")
+    with open(path, "a") as fh:
+        fh.write(dumps_strict(entry) + "\n")
+    return entry
+
+
+def file_sha256(path):
+    with open(path, "rb") as fh:
+        return hashlib.sha256(fh.read()).hexdigest()

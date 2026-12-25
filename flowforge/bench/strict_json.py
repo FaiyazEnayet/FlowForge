@@ -45,7 +45,30 @@ def dump_strict(obj, fh, **kwargs):
 
 
 def loads_strict(text):
-    """Parse JSON rejecting Infinity/NaN tokens."""
+    """Parse JSON rejecting non-strict tokens and duplicate keys.
+
+    Duplicate object keys are ambiguous evidence: two parsers
+    can disagree about which value was approved. Overflow
+    floats (1e999) parse to infinity in Python and are
+    rejected for the same reason as bare Infinity.
+    """
     def reject(token):
         raise ValueError(f"non-strict JSON token {token!r}")
-    return json.loads(text, parse_constant=reject)
+
+    def finite_float(token):
+        value = float(token)
+        if not math.isfinite(value):
+            raise ValueError(f"non-finite JSON number {token!r}")
+        return value
+
+    def no_duplicates(pairs):
+        obj = {}
+        for key, value in pairs:
+            if key in obj:
+                raise ValueError(f"duplicate JSON key {key!r}")
+            obj[key] = value
+        return obj
+
+    return json.loads(text, parse_constant=reject,
+                      parse_float=finite_float,
+                      object_pairs_hook=no_duplicates)

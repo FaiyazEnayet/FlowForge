@@ -69,7 +69,8 @@ def split_ancestry(train_split, val_split):
     """
     modes = set()
     manifests = set()
-    for split in (train_split, val_split):
+    for split_name, split in (("train", train_split),
+                              ("val", val_split)):
         for symbol, entry in split.items():
             mode = entry.get("input_mode")
             if mode not in ("official", "exploratory", "fixture"):
@@ -78,6 +79,26 @@ def split_ancestry(train_split, val_split):
                     "unknown; training ancestry must be declared")
             modes.add(mode)
             manifests.add(entry.get("manifest_sha256"))
+            if mode in ("official", "exploratory"):
+                # Directly constructed dicts claiming official
+                # ancestry, and reversed train/validation pairs,
+                # are rejected: every entry must carry the
+                # loader provenance for its own split position.
+                provenance = entry.get("provenance")
+                if not isinstance(provenance, dict) \
+                        or provenance.get("split") != split_name \
+                        or entry.get("split") != split_name:
+                    raise ValueError(
+                        f"{symbol} {split_name} entry lacks "
+                        "loader provenance for its split "
+                        "position; reversed or hand-assembled "
+                        "official split dictionaries cannot "
+                        "establish ancestry")
+                if provenance.get("manifest_sha256") \
+                        != entry.get("manifest_sha256"):
+                    raise ValueError(
+                        f"{symbol} provenance manifest does not "
+                        "match its declared manifest")
     if len(modes) != 1:
         raise ValueError(
             f"mixed input modes {sorted(modes)} across train and "
@@ -193,6 +214,7 @@ def _attach_identity(split_data, manifest, split, meta):
         entry["conditioning_hash"] = array_digest(entry["regimes"])
         entry["provenance"] = meta["provenance"]
         entry["input_mode"] = "official"
+        entry["split"] = split
         entry["manifest_sha256"] = manifest_sha256(manifest)
         entry["last_history_state"] = meta["last_history_state"][symbol]
     return split_data
@@ -213,6 +235,12 @@ def load_train_val(cache_dir=None, data_root=None, manifest_path=None,
     validation cache copied into the training slot is rejected.
     There is deliberately no test argument.
     """
+    if exploratory and manifest_path:
+        raise ValueError(
+            "exploratory mode and a split manifest are "
+            "contradictory: explicit exploratory loading never "
+            "produces official ancestry, and manifest-backed "
+            "loading is never exploratory. Pass one or the other")
     if cache_dir and not manifest_path and not exploratory:
         raise ValueError(
             "official cache loading requires --manifest alongside "
@@ -290,6 +318,7 @@ def _load_cache_without_manifest(path, split):
             entry = {"windows": blob[key],
                      "regimes": blob[f"{key}__regime"],
                      "provenance": prov,
+                     "split": split,
                      "input_mode": "exploratory",
                      "manifest_sha256": prov["manifest_sha256"],
                      "last_history_state": blob[f"{key}__last_state"]}

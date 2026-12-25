@@ -35,25 +35,14 @@ from .data import (EXTRACTION_REVISION, FEATURE_NAMES, HISTORY,
                    REGIME_NAMES, WINDOW, array_digest, load_manifest,
                    load_split_windows, manifest_sha256,
                    ordered_ids_hash, split_sessions, window_ids)
+from .campaign import (
+    GENERATED_SIDECAR_SCHEMA, LEDGER_SCHEMA,
+    SIDECAR_REQUIRED_FIELDS, append_ledger, array_fingerprint,
+    campaign_hash, is_genuine_int, is_hex64, load_campaign,
+    load_selection, protocol_hash, registered_experiment,
+    report_digest, selection_digest, selection_problems)
 from .metrics import METRIC_REVISION, projection_report, score_windows
 from .strict_json import dump_strict, loads_strict
-
-GENERATED_SIDECAR_SCHEMA = "flowforge-depth-generated-v3"
-# Complete sidecar schema required for official scoring. Every
-# field must be present and well-formed; a minimal context-only
-# sidecar is exploratory evidence, never official pairing.
-SIDECAR_REQUIRED_FIELDS = (
-    "schema", "condition_source", "manifest_sha256",
-    "ordered_window_ids_hash", "conditioning_hash",
-    "checkpoint_sha256", "checkpoint_step", "experiment_id",
-    "lineage_id", "generator_config_hash", "sampling_seed",
-    "gen_steps", "number_of_windows", "array_digests",
-    "tiled_conditioning", "fixture", "projection_report",
-    "symbols", "metric_revision", "extraction_revision",
-    "input_mode", "export_input_mode",
-    "training_manifest_sha256", "training_seed",
-    "checkpoint_role", "arch",
-)
 
 BASELINE_CONDITIONING = {
     "persistence": (
@@ -107,12 +96,9 @@ def _identity(manifest, split, meta, windows, max_per_symbol=None):
         "ordered_window_ids_hash": ids_hash,
         "conditioning_hash": conditioning_hash,
         "target_array_hash": target_hash,
+        "windows_per_symbol": {s: int(len(w))
+                               for s, w in windows.items()},
     }
-
-
-def _is_hex64(value):
-    return isinstance(value, str) and len(value) == 64 and all(
-        c in "0123456789abcdef" for c in value)
 
 
 def _validate_official_sidecar(sidecar, identity, real_by_symbol,
@@ -131,6 +117,10 @@ def _validate_official_sidecar(sidecar, identity, real_by_symbol,
     for field in SIDECAR_REQUIRED_FIELDS:
         if field not in sidecar:
             problems.append(f"sidecar missing required field {field}")
+    extra = sorted(set(sidecar) - set(SIDECAR_REQUIRED_FIELDS))
+    if extra:
+        problems.append(f"sidecar has unknown fields {extra}; "
+                        "the scorer schema is exact")
     if problems:
         return problems
     if sidecar["schema"] != GENERATED_SIDECAR_SCHEMA:
@@ -169,9 +159,9 @@ def _validate_official_sidecar(sidecar, identity, real_by_symbol,
         problems.append(
             f"sidecar arch {sidecar['arch']!r} is not a registered "
             "architecture")
-    if not isinstance(sidecar["training_seed"], int) \
-            or isinstance(sidecar["training_seed"], bool):
-        problems.append("training_seed missing or not an integer")
+    if not is_genuine_int(sidecar["training_seed"]):
+        problems.append("training_seed missing or not a genuine "
+                        "integer")
     if sidecar["condition_source"] != identity["split"]:
         problems.append(
             f"condition_source {sidecar['condition_source']!r} is "
@@ -187,20 +177,32 @@ def _validate_official_sidecar(sidecar, identity, real_by_symbol,
             f"sidecar extraction_revision "
             f"{sidecar['extraction_revision']!r} is not "
             f"{EXTRACTION_REVISION!r}")
-    if not _is_hex64(sidecar["checkpoint_sha256"]):
-        problems.append("checkpoint_sha256 missing or malformed")
-    if not isinstance(sidecar["checkpoint_step"], int) \
+    for field in ("checkpoint_sha256", "generator_config_hash",
+                  "config_hash", "campaign_hash",
+                  "selection_digest"):
+        if not is_hex64(sidecar[field]):
+            problems.append(f"{field} missing or malformed")
+    if not is_genuine_int(sidecar["checkpoint_step"]) \
             or sidecar["checkpoint_step"] < 0:
         problems.append("checkpoint_step missing or malformed")
-    for field in ("experiment_id", "lineage_id",
-                  "generator_config_hash"):
+    for field in ("experiment_id", "attempt_id", "lineage_id"):
         if not isinstance(sidecar[field], str) or not sidecar[field]:
             problems.append(f"{field} missing or empty")
-    if not isinstance(sidecar["sampling_seed"], int):
-        problems.append("sampling_seed missing or not an integer")
-    if not isinstance(sidecar["gen_steps"], int) \
+    if not is_genuine_int(sidecar["sampling_seed"]):
+        problems.append("sampling_seed missing or not a genuine "
+                        "integer")
+    if not is_genuine_int(sidecar["gen_steps"]) \
             or sidecar["gen_steps"] <= 0:
         problems.append("gen_steps missing or malformed")
+    fingerprint = sidecar["data_fingerprint"]
+    if not isinstance(fingerprint, dict) or any(
+            not is_hex64(fingerprint.get(k))
+            for k in ("train", "val", "normalizer")):
+        problems.append("data_fingerprint must bind train, val, "
+                        "and normalizer SHA-256 values")
+    if not isinstance(sidecar["projection_report"], dict) \
+            or not sidecar["projection_report"]:
+        problems.append("projection_report missing")
     symbols = sorted(real_by_symbol)
     if sidecar["symbols"] != symbols:
         problems.append(
@@ -236,7 +238,7 @@ def _validate_official_sidecar(sidecar, identity, real_by_symbol,
                     f"{real_by_symbol[symbol].shape}")
             digest = sidecar["array_digests"].get(symbol) \
                 if isinstance(sidecar["array_digests"], dict) else None
-            if not _is_hex64(digest):
+            if not is_hex64(digest):
                 problems.append(
                     f"{symbol} array digest missing or malformed")
             elif digest != array_digest(gen):
@@ -247,8 +249,99 @@ def _validate_official_sidecar(sidecar, identity, real_by_symbol,
     return problems
 
 
+def _selection_vs_sidecar_problems(selection, sidecar):
+    """Independent selection record versus export sidecar.
+
+    The sidecar alone never establishes checkpoint eligibility:
+    editing checkpoint_role (or any identity field) after export
+    disagrees with the selection artifact written from the
+    training summary and registry.
+    """
+    problems = selection_problems(selection)
+    pairs = (
+        ("experiment_id", sidecar.get("experiment_id")),
+        ("attempt_id", sidecar.get("attempt_id")),
+        ("lineage_id", sidecar.get("lineage_id")),
+        ("training_seed", sidecar.get("training_seed")),
+        ("arch", sidecar.get("arch")),
+        ("input_mode", sidecar.get("input_mode")),
+        ("training_manifest_sha256",
+         sidecar.get("training_manifest_sha256")),
+        ("data_fingerprint", sidecar.get("data_fingerprint")),
+        ("config_hash", sidecar.get("config_hash")),
+        ("campaign_hash", sidecar.get("campaign_hash")),
+        ("selected_step", sidecar.get("checkpoint_step")),
+        ("selected_checkpoint_sha256",
+         sidecar.get("checkpoint_sha256")),
+        ("checkpoint_role", sidecar.get("checkpoint_role")),
+    )
+    problems += [f"selection artifact {field} does not match "
+                 "the export sidecar"
+                 for field, value in pairs
+                 if selection.get(field) != value]
+    if sidecar.get("selection_digest") != selection_digest(selection):
+        problems.append("sidecar selection_digest does not match "
+                        "the selection artifact beside the export")
+    return problems
+
+
+def _campaign_admission_problems(campaign, manifest, identity,
+                                 train_identity, sidecar):
+    """Bind scorer admission to the approved campaign.
+
+    A cache that would fail frozen preflight (protocol, manifest,
+    or array fingerprints changed) cannot produce an official
+    report here either: scorer and preflight derive admission
+    from the same campaign manifest.
+    """
+    problems = []
+    if protocol_hash() != campaign["protocol_hash"]:
+        problems.append(
+            "live protocol hash does not match the approved "
+            "campaign; decision constants or comparison rules "
+            "changed after approval")
+    if manifest_sha256(manifest) \
+            != campaign["split_manifest_sha256"]:
+        problems.append("split manifest does not match the "
+                        "approved campaign")
+    if array_fingerprint(identity) \
+            != campaign["val_array_fingerprint"]:
+        problems.append(
+            "validation cache fingerprint does not match the "
+            "approved campaign; this cache would fail preflight")
+    if array_fingerprint(train_identity) \
+            != campaign["train_array_fingerprint"]:
+        problems.append(
+            "training cache fingerprint does not match the "
+            "approved campaign; this cache would fail preflight")
+    if sidecar.get("campaign_hash") != campaign_hash(campaign):
+        problems.append("sidecar campaign_hash does not match "
+                        "the approved campaign manifest")
+    if sidecar.get("sampling_seed") != campaign["sampling_seed"] \
+            or not is_genuine_int(sidecar.get("sampling_seed")):
+        problems.append(
+            "sidecar sampling_seed is not the campaign "
+            "sampling seed")
+    registered = registered_experiment(
+        campaign, sidecar.get("arch"),
+        sidecar.get("training_seed")) \
+        if is_genuine_int(sidecar.get("training_seed")) else None
+    if registered is None:
+        problems.append(
+            "no registered campaign experiment for this "
+            "architecture and training seed")
+    elif sidecar.get("config_hash") != registered["config_hash"]:
+        problems.append(
+            "sidecar config_hash does not match the registered "
+            "campaign configuration (selection population, "
+            "budget, schedule, model overrides frozen)")
+    return problems
+
+
+
 def _score_synthetic(real_by_symbol, real_meta, identity,
-                     synthetic_npz, official):
+                     synthetic_npz, official, campaign=None,
+                     train_identity=None, manifest=None):
     sidecar_path = synthetic_npz + ".manifest.json"
     sidecar = None
     if os.path.exists(sidecar_path):
@@ -263,6 +356,22 @@ def _score_synthetic(real_by_symbol, real_meta, identity,
                     "exploratory only")
             problems = _validate_official_sidecar(
                 sidecar, identity, real_by_symbol, blob)
+            selection_path = synthetic_npz + ".selection.json"
+            if not os.path.exists(selection_path):
+                problems.append(
+                    "official scoring requires the independent "
+                    f"selection artifact {selection_path} beside "
+                    "the export")
+            else:
+                try:
+                    selection = load_selection(selection_path)
+                    problems += _selection_vs_sidecar_problems(
+                        selection, sidecar)
+                except ValueError as exc:
+                    problems.append(str(exc))
+            problems += _campaign_admission_problems(
+                campaign, manifest, identity, train_identity,
+                sidecar)
             if problems:
                 raise ValueError(
                     "official scoring rejected: "
@@ -319,7 +428,9 @@ def _check_test_authorization(manifest, split, authorization_path):
 def run_benchmark(data_root, manifest_path, split="val", seed=0, jobs=1,
                   cache_dir=None, max_per_symbol=None,
                   synthetic_npz=None, official=False,
-                  confirmation_authorization=None):
+                  confirmation_authorization=None,
+                  campaign_manifest_path=None,
+                  evidence_ledger_path=None):
     manifest = load_manifest(manifest_path)
     authorization = _check_test_authorization(
         manifest, split, confirmation_authorization)
@@ -335,14 +446,42 @@ def run_benchmark(data_root, manifest_path, split="val", seed=0, jobs=1,
                                   max_per_symbol=max_per_symbol,
                                   cache_path=cache)
 
+    if not is_genuine_int(seed):
+        raise ValueError("benchmark seed must be a genuine "
+                         "integer")
+    campaign = None
+    if official:
+        if not synthetic_npz:
+            raise ValueError(
+                "official scoring requires a synthetic export; "
+                "baselines are never official candidate evidence")
+        if split != "val":
+            raise ValueError(
+                "official candidate scoring is registered on "
+                "the validation split only")
+        if not campaign_manifest_path or not evidence_ledger_path:
+            raise ValueError(
+                "official scoring requires the approved "
+                "campaign manifest (--campaign-manifest) and "
+                "the campaign evidence ledger "
+                "(--evidence-ledger); admission is derived "
+                "from the campaign, not caller arguments")
+        campaign = load_campaign(campaign_manifest_path)
     real_by_symbol, real_meta = load(split)
     identity = _identity(manifest, split, real_meta, real_by_symbol,
                          max_per_symbol)
     sidecar = None
     train_identity = None
     if synthetic_npz:
+        if official:
+            train_by_symbol, train_meta = load("train")
+            train_identity = _identity(
+                manifest, "train", train_meta, train_by_symbol,
+                max_per_symbol)
         results, sidecar = _score_synthetic(
-            real_by_symbol, real_meta, identity, synthetic_npz, official)
+            real_by_symbol, real_meta, identity, synthetic_npz,
+            official, campaign=campaign,
+            train_identity=train_identity, manifest=manifest)
         scoring_mode = "official" if official else "exploratory"
         if official:
             # The report carries the actual sampling seed from the
@@ -385,7 +524,10 @@ def run_benchmark(data_root, manifest_path, split="val", seed=0, jobs=1,
                     var_raw, var_projected)
         scoring_mode = "baselines"
     identity = {**identity, "scoring_mode": scoring_mode}
-    return {
+    if train_identity is not None:
+        train_identity = {**train_identity,
+                          "scoring_mode": scoring_mode}
+    report = {
         "benchmark": "flowforge-depth-v1",
         "confirmation_authorization": authorization,
         "protocol": "causal conditioning plus Dec 24 2026 audit "
@@ -407,9 +549,32 @@ def run_benchmark(data_root, manifest_path, split="val", seed=0, jobs=1,
         "manifest_rule": manifest.get("rule"),
         "conditioning": BASELINE_CONDITIONING,
         "synthetic_sidecar": sidecar,
+        "campaign_hash": (campaign_hash(campaign)
+                          if campaign is not None else None),
         "results": results,
         "runtime_seconds": round(time.time() - started, 2),
     }
+    if official:
+        # Record the scorer-produced report in the independent
+        # campaign evidence ledger before returning it. The
+        # gate verifies this digest; an edited report or a
+        # second report for the same run cannot be admitted.
+        append_ledger(evidence_ledger_path, {
+            "schema": LEDGER_SCHEMA,
+            "campaign_hash": report["campaign_hash"],
+            "report_digest": report_digest(report),
+            "experiment_id": sidecar["experiment_id"],
+            "attempt_id": sidecar["attempt_id"],
+            "lineage_id": sidecar["lineage_id"],
+            "training_seed": sidecar["training_seed"],
+            "arch": sidecar["arch"],
+            "checkpoint_sha256": sidecar["checkpoint_sha256"],
+            "selected_step": sidecar["checkpoint_step"],
+            "selection_digest": sidecar["selection_digest"],
+            "config_hash": sidecar["config_hash"],
+            "sampling_seed": sidecar["sampling_seed"],
+        })
+    return report
 
 
 def leaderboard_markdown(report):
@@ -464,6 +629,12 @@ def main(argv=None):
     parser.add_argument("--confirmation-authorization",
                         help="frozen confirmation authorization "
                              "artifact, required for --split test")
+    parser.add_argument("--campaign-manifest",
+                        help="approved campaign manifest, "
+                             "required with --official")
+    parser.add_argument("--evidence-ledger",
+                        help="campaign evidence ledger JSONL, "
+                             "required with --official")
     parser.add_argument("--out")
     parser.add_argument("--md")
     args = parser.parse_args(argv)
@@ -472,7 +643,9 @@ def main(argv=None):
         jobs=args.jobs, cache_dir=args.cache_dir,
         max_per_symbol=args.max_sessions_per_symbol,
         synthetic_npz=args.synthetic_npz, official=args.official,
-        confirmation_authorization=args.confirmation_authorization)
+        confirmation_authorization=args.confirmation_authorization,
+        campaign_manifest_path=args.campaign_manifest,
+        evidence_ledger_path=args.evidence_ledger)
     if args.out:
         with open(args.out, "w") as fh:
             dump_strict(report, fh, indent=2)

@@ -286,3 +286,18 @@ report hash, and seed panel. Entrypoints, invariants, and attack
 tests: docs/depth-official-path.md and
 tests/test_depth_official_path.py. Full mapping:
 docs/depth-audit-response.md.
+
+
+## Fourth audit addendum: campaign admission
+
+The fourth audit at c84cdeac verified extraction and UTC
+leakage fixed and returned FIX FIRST on experiment admission:
+duplicated evidence under seed labels, missing-equals-missing
+sampling seeds, gate threshold outside the protocol hash,
+campaign-independent gate invocation, and post-export sidecar
+role editing. Admission now derives solely from the approved
+campaign manifest v2 with selection artifacts and an evidence
+ledger; see docs/depth-audit-response.md and
+docs/depth-official-path.md. Extraction, metrics, populations,
+and baseline numbers are unchanged; no official training has
+started and the test split remains untouched.

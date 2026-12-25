@@ -407,3 +407,85 @@ GPU-resumed results until AMP equivalence on the RTX 3070.
 Chronology wording corrected to registered before the official
 corrected-model comparison, disclosing two discarded 250-step
 pre-correction development measurements.
+
+## Fourth audit: campaign-authoritative admission
+
+The fourth audit of draft PR #90 at c84cdeac returned FIX FIRST.
+Extraction and UTC leakage were verified fixed; the blockers
+were official experiment admission, provenance, and frozen
+protocol enforcement. Every accepted attack was reproduced
+against c84cdeac first: the same experiment and checkpoint
+approved under two seed labels, missing sampling seeds comparing
+equal, boolean sampling seed False matching registered 0, a
+baseline without training identity, and a minimal candidate
+report omitting scorer-required fields. Extraction and metrics
+were frozen for this round per the audit recommendation;
+populations (train 5,208, validation 1,380 per symbol) and all
+16 baseline composites are unchanged, causal retrieval k=1 BTC
+0.0232 and ETH 0.0705, test untouched. The committed baseline
+report was regenerated only to carry window-count identity;
+every score value is identical.
+
+Structural fix: one authoritative admission path in
+bench/campaign.py. The approved campaign manifest
+(flowforge-depth-campaign-v2) is the single source for panel,
+sampling seed, candidate architectures, allowed configurations,
+baseline identity, and fingerprints. Caller duplicates were
+deleted: evaluate_gate takes candidate reports, baseline,
+campaign, evidence ledger, selection artifacts, and the
+candidate architecture selector only. The gate validates the
+complete scorer schema (shared sidecar field list), genuine
+integer seeds, distinct experiment/lineage/attempt/checkpoint
+per seed, registered configuration per seed, exact approved
+baseline including training identity, and campaign fingerprints
+for both identities.
+
+P0.2: RELATIVE_IMPROVEMENT and the comparison rules are inside
+the frozen protocol hash, built from the live constants the
+gate reads; relaxing the threshold to 0% fails preflight.
+Official scoring requires the campaign manifest and evidence
+ledger and binds admission to the same fingerprints preflight
+checks, so a cache failing preflight cannot produce an official
+report. Campaign hash is recorded in registry, summary,
+selection artifact, sidecar, report, ledger, and gate
+decision. A ten-seed campaign rejects a one-seed gate call;
+there is no caller panel to shrink.
+
+P0.3: training writes an independent selection artifact from
+summary plus terminal registry event. Export verifies it,
+copies it beside the generated npz, and removes stale selection
+copies for non-best exports. Scoring and gate cross-check
+sidecar against selection, so editing checkpoint_role after
+export fails. The scorer appends the report digest to the
+campaign evidence ledger; the gate verifies it, so detached
+score edits fail.
+
+P1.1: --exploratory combined with --manifest is rejected in
+training and export, cache- and recording-backed. P1.2: each
+campaign experiment freezes the full configuration including
+eval_windows selection population, schedule, budget, and model
+overrides under a config hash; subset-selected checkpoints are
+rejected at training, export, scoring, and gate.
+
+Nonblocking: resume extension tracks the inherited selected
+checkpoint's original experiment identity through summary,
+selection, and export, and an already-present best.pt is
+verified rather than trusted. Early-stopping parity now
+interrupts and resumes under the identical configuration and
+compares full optimizer state. Direct train() calls with
+reversed or hand-assembled official split dicts are rejected by
+loader-provenance ancestry. Gate positive fixtures carry
+complete scorer fields.
+
+Adversarial self-check beyond the audit: strict JSON now
+rejects duplicate keys and overflow floats; campaign,
+selection, ledger, sidecar, identity, and report schemas reject
+unknown fields; config type confusion (boolean eval_windows,
+float max_steps, string lr), unknown config-file and
+model-override keys, replayed reports and ledger entries, and
+boolean aggregate seeds are rejected with attack tests.
+Residual limits are stated in docs/depth-official-path.md:
+campaign approval is human, wholesale fabrication of all
+evidence artifacts together is not code-detectable, filesystem
+path trust is operational, CUDA AMP resume remains unverified,
+and historical test non-access is not provable by code.

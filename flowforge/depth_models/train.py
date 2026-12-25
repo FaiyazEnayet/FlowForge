@@ -22,7 +22,6 @@ from __future__ import annotations
 import argparse
 import glob
 import hashlib
-import json
 import os
 import time
 import uuid
@@ -30,11 +29,16 @@ import uuid
 import numpy as np
 import torch
 
+from ..bench.campaign import (
+    GENERATED_SIDECAR_SCHEMA, SELECTION_SCHEMA, array_fingerprint,
+    campaign_hash, campaign_problems, experiment_config_hash,
+    is_genuine_int, load_campaign, registered_experiment,
+    selection_digest)
 from ..bench.data import (EXTRACTION_REVISION, array_digest,
                           canonical_json_sha256)
 from ..bench.metrics import METRIC_REVISION, projection_report, \
     score_windows
-from ..bench.strict_json import dumps_strict
+from ..bench.strict_json import dumps_strict, loads_strict
 from .data import (SYMBOLS, Normalizer, WindowBatcher, fixture_windows,
                    load_train_val, normalizer_fingerprint,
                    physical_projection, split_ancestry, split_fingerprint,
@@ -289,8 +293,158 @@ def _restore_rng(state, batcher):
             [_cpu_byte_tensor(s) for s in state["torch_cuda"]])
 
 
+
+def _split_array_fingerprint(split_data, split_name, manifest_sha):
+    """Campaign array fingerprint from loaded split entries."""
+    identity = {
+        "manifest_sha256": manifest_sha,
+        "split": split_name,
+        "extraction_revision": EXTRACTION_REVISION,
+        "symbols": sorted(split_data),
+        "ordered_window_ids_hash": {
+            s: e["ordered_window_ids_hash"]
+            for s, e in split_data.items()},
+        "conditioning_hash": {
+            s: e["conditioning_hash"]
+            for s, e in split_data.items()},
+        "target_array_hash": {
+            s: array_digest(e["windows"])
+            for s, e in split_data.items()},
+        "windows_per_symbol": {
+            s: int(len(e["windows"]))
+            for s, e in split_data.items()},
+    }
+    return array_fingerprint(identity)
+
+
+def _campaign_admission(campaign, cfg, model_config, input_mode,
+                        manifest_sha, train_split, val_split):
+    """(campaign_hash, config_hash) or raise.
+
+    Official training under an approved campaign freezes the
+    exact configuration (selection population included) and
+    binds the loaded caches to the campaign fingerprints, the
+    same admission preflight and scoring derive from.
+    """
+    config_hash = experiment_config_hash(
+        cfg["arch"], cfg, model_config,
+        cfg.get("grad_checkpointing", False))
+    if campaign is None:
+        return None, config_hash
+    problems = campaign_problems(campaign)
+    if problems:
+        raise ValueError("campaign manifest rejected: "
+                         + "; ".join(problems))
+    if input_mode != "official":
+        raise ValueError(
+            "campaign training requires official manifest-backed "
+            f"ancestry, got {input_mode!r}")
+    if manifest_sha != campaign["split_manifest_sha256"]:
+        raise ValueError("training manifest does not match the "
+                         "approved campaign")
+    registered = registered_experiment(
+        campaign, cfg["arch"], cfg["seed"])
+    if registered is None:
+        raise ValueError(
+            "no registered campaign experiment for "
+            f"{cfg['arch']} seed {cfg['seed']}")
+    if registered["config_hash"] != config_hash:
+        raise ValueError(
+            "training configuration does not match the "
+            "registered campaign configuration (selection "
+            "population, budget, schedule, and model overrides "
+            "are frozen per experiment)")
+    if _split_array_fingerprint(train_split, "train",
+                                manifest_sha) \
+            != campaign["train_array_fingerprint"]:
+        raise ValueError("training cache fingerprint does not "
+                         "match the approved campaign")
+    if _split_array_fingerprint(val_split, "val", manifest_sha) \
+            != campaign["val_array_fingerprint"]:
+        raise ValueError("validation cache fingerprint does not "
+                         "match the approved campaign")
+    return campaign_hash(campaign), config_hash
+
+
+def build_selection_artifact(run_dir):
+    """Selection record from summary plus registry.
+
+    Independent of the export sidecar: generated from the
+    completed training summary and its terminal registry event,
+    binding the selected checkpoint step and file hash. A
+    post-export sidecar edit cannot upgrade checkpoint role
+    against this record.
+    """
+    summary_path = os.path.join(run_dir, "summary.json")
+    registry_path = os.path.join(run_dir, "registry.jsonl")
+    with open(summary_path) as fh:
+        summary = loads_strict(fh.read())
+    if summary.get("status") != "completed" \
+            or summary.get("best_step") is None:
+        raise ValueError(
+            "selection artifact requires a completed run with a "
+            "registered selected checkpoint")
+    terminal = None
+    with open(registry_path) as fh:
+        for line in fh:
+            record = loads_strict(line)
+            if record.get("event") in ("completed",
+                                       "no_eligible_checkpoint"):
+                terminal = record
+    if terminal is None or terminal.get("event") != "completed" \
+            or terminal.get("experiment_id") \
+            != summary["experiment_id"] \
+            or terminal.get("attempt_id") != summary["attempt_id"] \
+            or terminal.get("best_step") != summary["best_step"]:
+        raise ValueError(
+            "registry terminal event does not match the run "
+            "summary; selection cannot be established")
+    best_path = os.path.join(run_dir, "best.pt")
+    with open(best_path, "rb") as fh:
+        best_sha = hashlib.sha256(fh.read()).hexdigest()
+    if best_sha != summary.get("best_checkpoint_sha256"):
+        raise ValueError(
+            "best.pt file hash does not match the run summary")
+    selection = {
+        "schema": SELECTION_SCHEMA,
+        "experiment_id": summary.get("selected_experiment_id")
+        or summary["experiment_id"],
+        "attempt_id": summary.get("selected_attempt_id")
+        or summary["attempt_id"],
+        "summary_experiment_id": summary["experiment_id"],
+        "summary_attempt_id": summary["attempt_id"],
+        "lineage_id": summary["lineage_id"],
+        "training_seed": summary["training_seed"],
+        "arch": summary["arch"],
+        "input_mode": summary["input_mode"],
+        "training_manifest_sha256":
+            summary["training_manifest_sha256"],
+        "data_fingerprint": summary["data_fingerprint"],
+        "config_hash": summary["config_hash"],
+        "campaign_hash": summary.get("campaign_hash"),
+        "selected_step": summary["best_step"],
+        "selected_checkpoint_sha256": best_sha,
+        "checkpoint_role": "best",
+    }
+    return selection
+
+
 def train(cfg, train_split, val_split, out_dir, resume=None,
-          device=None, model_overrides=None):
+          device=None, model_overrides=None, campaign=None):
+    if cfg.get("arch") not in ("flow", "transformer"):
+        raise ValueError(f"unknown arch {cfg.get('arch')!r}")
+    if not is_genuine_int(cfg.get("seed")):
+        raise ValueError("training seed must be a genuine "
+                         "integer, never a boolean or float")
+    for key in ("batch_size", "max_steps", "eval_every",
+                "patience", "gen_steps"):
+        if not is_genuine_int(cfg.get(key)) or cfg[key] <= 0:
+            raise ValueError(f"config {key} must be a positive "
+                             "genuine integer")
+    if not is_genuine_int(cfg.get("eval_windows")) \
+            or cfg["eval_windows"] < 0:
+        raise ValueError("config eval_windows must be a "
+                         "non-negative genuine integer")
     if not resume and os.path.isdir(out_dir) and os.listdir(out_dir):
         raise ValueError(
             f"{out_dir} is not empty; a fresh run refuses to "
@@ -322,6 +476,11 @@ def train(cfg, train_split, val_split, out_dir, resume=None,
         "val": split_fingerprint(val_split),
         "normalizer": normalizer_fingerprint(normalizer),
     }
+    approved_campaign_hash, config_hash = _campaign_admission(
+        campaign, cfg, model.config(), input_mode,
+        training_manifest_sha, train_split, val_split)
+    selected_experiment_id = None
+    selected_attempt_id = None
     step, best, stale, best_step = 0, float("inf"), 0, None
     elapsed_before = 0.0
     loss_history, batch_index_history = [], []
@@ -378,6 +537,12 @@ def train(cfg, train_split, val_split, out_dir, resume=None,
                 f"seed {blob['training_seed']!r} vs requested "
                 f"{input_mode!r} / {training_manifest_sha!r} / "
                 f"{cfg['seed']!r}")
+        if approved_campaign_hash is not None \
+                and blob.get("campaign_hash") \
+                != approved_campaign_hash:
+            raise ValueError(
+                "resume campaign identity mismatch: checkpoint "
+                "was not produced under the approved campaign")
         model.load_state_dict(blob["model"])
         opt.load_state_dict(blob["optimizer"])
         scaler.load_state_dict(blob["scaler"])
@@ -392,33 +557,41 @@ def train(cfg, train_split, val_split, out_dir, resume=None,
         # Restore randomness last, immediately before the next
         # stochastic operation, so continuation is exact.
         _restore_rng(blob["rng"], batcher)
-        if best_step is not None and not os.path.exists(
-                os.path.join(out_dir, "best.pt")):
-            # Inherited best metadata without the checkpoint file
-            # would let a summary claim a selected checkpoint the
-            # run directory does not contain. Copy the registered
-            # best from beside the resume checkpoint, verified,
-            # or refuse the resume.
-            parent_best = os.path.join(
-                os.path.dirname(os.path.abspath(resume)), "best.pt")
-            if not os.path.exists(parent_best):
-                raise ValueError(
-                    "resume inherits best_step "
-                    f"{best_step} but no best.pt exists beside "
-                    f"{resume} or in {out_dir}; refusing to claim "
-                    "a selected checkpoint that is not present. "
-                    "Use a fresh run for primary comparisons")
-            best_blob = torch.load(parent_best, map_location="cpu",
+        if best_step is not None:
+            # The inherited selected checkpoint keeps its
+            # original experiment identity, whether it is
+            # already in out_dir or copied from beside the
+            # resume checkpoint. An already-present best.pt is
+            # verified, never trusted by presence; a summary
+            # must never claim a selected checkpoint that does
+            # not match its recorded step, lineage, and role.
+            dest_best = os.path.join(out_dir, "best.pt")
+            if not os.path.exists(dest_best):
+                parent_best = os.path.join(
+                    os.path.dirname(os.path.abspath(resume)),
+                    "best.pt")
+                if not os.path.exists(parent_best):
+                    raise ValueError(
+                        "resume inherits best_step "
+                        f"{best_step} but no best.pt exists "
+                        f"beside {resume} or in {out_dir}; "
+                        "refusing to claim a selected checkpoint "
+                        "that is not present. Use a fresh run "
+                        "for primary comparisons")
+                import shutil
+                shutil.copyfile(parent_best, dest_best)
+            best_blob = torch.load(dest_best, map_location="cpu",
                                    weights_only=False)
             if best_blob.get("step") != best_step \
                     or best_blob.get("lineage_id") != lin_id \
                     or best_blob.get("checkpoint_role") != "best":
                 raise ValueError(
-                    "parent best.pt does not match the inherited "
-                    "best step, lineage, and checkpoint role")
-            import shutil
-            shutil.copyfile(parent_best,
-                            os.path.join(out_dir, "best.pt"))
+                    "inherited best.pt does not match the "
+                    "recorded best step, lineage, and checkpoint "
+                    "role; refusing the resume")
+            selected_experiment_id = best_blob.get(
+                "experiment_id")
+            selected_attempt_id = best_blob.get("attempt_id")
         _registry(out_dir, {"event": "resumed",
                             "experiment_id": exp_id,
                             "lineage_id": lin_id,
@@ -445,6 +618,8 @@ def train(cfg, train_split, val_split, out_dir, resume=None,
                         "training_manifest_sha256":
                             training_manifest_sha,
                         "training_seed": cfg["seed"],
+                        "campaign_hash": approved_campaign_hash,
+                        "config_hash": config_hash,
                         "device": device, "params": n_params,
                         "config": {k: cfg[k] for k in DEFAULTS
                                    if k in cfg},
@@ -486,6 +661,11 @@ def train(cfg, train_split, val_split, out_dir, resume=None,
                    "training_manifest_sha256":
                        training_manifest_sha,
                    "training_seed": cfg["seed"],
+                   "campaign_hash": approved_campaign_hash,
+                   "config_hash": config_hash,
+                   "selected_experiment_id":
+                       selected_experiment_id,
+                   "selected_attempt_id": selected_attempt_id,
                    "checkpoint_role": (
                        "best" if tag == "best.pt" else "last"),
                    "symbols": batcher.symbols}
@@ -546,6 +726,8 @@ def train(cfg, train_split, val_split, out_dir, resume=None,
                     stale += 1
                 elif composite < best:
                     best, stale, best_step = composite, 0, step
+                    selected_experiment_id = exp_id
+                    selected_attempt_id = attempt_id
                     save(step, "best.pt")
                 else:
                     stale += 1
@@ -586,6 +768,11 @@ def train(cfg, train_split, val_split, out_dir, resume=None,
                "input_mode": input_mode,
                "training_manifest_sha256": training_manifest_sha,
                "training_seed": cfg["seed"],
+               "campaign_hash": approved_campaign_hash,
+               "config_hash": config_hash,
+               "model_config": model.config(),
+               "selected_experiment_id": selected_experiment_id,
+               "selected_attempt_id": selected_attempt_id,
                "lineage_id": lin_id, "attempt_id": attempt_id,
                "parent_attempt_id": parent_attempt_id,
                "parent_experiment_id": parent_experiment_id,
@@ -599,9 +786,19 @@ def train(cfg, train_split, val_split, out_dir, resume=None,
                         "experiment_id": exp_id,
                         "lineage_id": lin_id,
                         "attempt_id": attempt_id, "step": step,
+                        "campaign_hash": approved_campaign_hash,
+                        "config_hash": config_hash,
+                        "selected_experiment_id":
+                            selected_experiment_id,
                         "best_val_composite":
                             summary["best_val_composite"],
                         "best_step": best_step})
+    if status == "completed":
+        selection = build_selection_artifact(out_dir)
+        with open(os.path.join(out_dir, "selection.json"),
+                  "w") as fh:
+            fh.write(dumps_strict(selection, indent=2) + "\n")
+        summary["selection_digest"] = selection_digest(selection)
     heartbeat(out_dir, {"event": "done", **summary})
     return summary
 
@@ -609,7 +806,8 @@ def train(cfg, train_split, val_split, out_dir, resume=None,
 def export_npz(checkpoint, out_path, n_per_symbol=None, seed=0,
                device=None, cache_dir=None, data_root=None,
                manifest_path=None, fixture=False, regime_source="val",
-               exploratory=False, fixture_n=64, fixture_seed=None):
+               exploratory=False, fixture_n=64, fixture_seed=None,
+               campaign=None):
     """Generate benchmark windows plus a provenance sidecar.
 
     Default conditioning is paired validation causal regimes, one
@@ -627,6 +825,9 @@ def export_npz(checkpoint, out_path, n_per_symbol=None, seed=0,
     """
     if regime_source not in ("val", "train"):
         raise ValueError(f"unknown regime_source {regime_source!r}")
+    if not is_genuine_int(seed):
+        raise ValueError("sampling seed must be a genuine "
+                         "integer, never a boolean or float")
     device = device or ("cuda" if torch.cuda.is_available() else "cpu")
     blob = torch.load(checkpoint, map_location="cpu",
                       weights_only=False)
@@ -639,13 +840,34 @@ def export_npz(checkpoint, out_path, n_per_symbol=None, seed=0,
                 f"checkpoint {checkpoint} lacks {key!r}; it cannot "
                 "establish export provenance")
     cfg = blob["config"]
+    selection = None
+    if campaign is not None:
+        problems = campaign_problems(campaign)
+        if problems:
+            raise ValueError("campaign manifest rejected: "
+                             + "; ".join(problems))
+        if blob.get("campaign_hash") != campaign_hash(campaign):
+            raise ValueError(
+                "export rejected: checkpoint was not produced "
+                "under the approved campaign")
+        if seed != campaign["sampling_seed"]:
+            raise ValueError(
+                "export rejected: sampling seed is not the "
+                "campaign sampling seed")
+        registered = registered_experiment(
+            campaign, cfg["arch"], blob["training_seed"])
+        if registered is None or blob.get("config_hash") \
+                != registered["config_hash"]:
+            raise ValueError(
+                "export rejected: checkpoint configuration is "
+                "not the registered campaign configuration")
     if blob["checkpoint_role"] == "best":
         # Bind admission to the registered selected checkpoint:
         # the run summary beside best.pt must name this exact
         # file hash, step, and experiment. A relabeled last.pt
         # or an edited checkpoint does not match.
         summary_path = os.path.join(
-            os.path.dirname(os.path.abspath(checkpoint)),
+            os.path.dirname(os.path.realpath(checkpoint)),
             "summary.json")
         if not os.path.exists(summary_path):
             raise ValueError(
@@ -653,20 +875,38 @@ def export_npz(checkpoint, out_path, n_per_symbol=None, seed=0,
                 "summary beside it; registered selection cannot "
                 "be established")
         with open(summary_path) as fh:
-            summary = json.load(fh)
+            summary = loads_strict(fh.read())
         with open(checkpoint, "rb") as fh:
             actual_sha = hashlib.sha256(fh.read()).hexdigest()
+        selected_experiment = summary.get(
+            "selected_experiment_id") or summary.get(
+                "experiment_id")
         if summary.get("status") != "completed" \
                 or summary.get("best_step") != blob["step"] \
-                or summary.get("experiment_id") \
-                != blob["experiment_id"] \
+                or selected_experiment != blob["experiment_id"] \
                 or summary.get("best_checkpoint_sha256") \
                 != actual_sha:
             raise ValueError(
                 "export rejected: checkpoint does not match the "
                 "registered selected best checkpoint in the run "
-                "summary (status, best_step, experiment, or "
-                "file hash)")
+                "summary (status, best_step, selected "
+                "experiment, or file hash)")
+        # Independent selection artifact, rebuilt from summary
+        # plus registry and compared with the recorded copy.
+        run_dir = os.path.dirname(os.path.realpath(checkpoint))
+        selection = build_selection_artifact(run_dir)
+        recorded_path = os.path.join(run_dir, "selection.json")
+        if not os.path.exists(recorded_path):
+            raise ValueError(
+                "export rejected: no selection artifact beside "
+                "the checkpoint; registered selection cannot "
+                "be established from the sidecar alone")
+        with open(recorded_path) as fh:
+            recorded = loads_strict(fh.read())
+        if recorded != selection:
+            raise ValueError(
+                "export rejected: recorded selection artifact "
+                "does not match the summary and registry")
     if fixture:
         train_split, val_split = fixture_windows(
             n=fixture_n,
@@ -704,6 +944,10 @@ def export_npz(checkpoint, out_path, n_per_symbol=None, seed=0,
         counts = {s: len(val_split[s]["windows"]) for s in SYMBOLS
                   if s in val_split}
     elif isinstance(n_per_symbol, dict):
+        if set(n_per_symbol) != set(SYMBOLS):
+            raise ValueError(
+                "n_per_symbol must cover exactly the registered "
+                "symbols")
         counts = dict(n_per_symbol)
     else:
         counts = {s: int(n_per_symbol) for s in SYMBOLS
@@ -729,7 +973,7 @@ def export_npz(checkpoint, out_path, n_per_symbol=None, seed=0,
     exact_pairing = regime_source == "val" and all(
         counts[s] == len(val_split[s]["windows"]) for s in stored)
     sidecar = {
-        "schema": "flowforge-depth-generated-v3",
+        "schema": GENERATED_SIDECAR_SCHEMA,
         "input_mode": blob["input_mode"],
         "export_input_mode": export_input_mode,
         "training_manifest_sha256":
@@ -748,6 +992,11 @@ def export_npz(checkpoint, out_path, n_per_symbol=None, seed=0,
         "attempt_id": blob.get("attempt_id"),
         "generator_config_hash": canonical_json_sha256({
             "config": cfg, "model_config": blob["model_config"]}),
+        "config_hash": blob.get("config_hash"),
+        "campaign_hash": blob.get("campaign_hash"),
+        "selection_digest": (selection_digest(selection)
+                             if selection is not None else None),
+        "data_fingerprint": blob["data_fingerprint"],
         "sampling_seed": seed,
         "gen_steps": cfg.get("gen_steps", 20),
         "symbols": sorted(stored),
@@ -764,6 +1013,14 @@ def export_npz(checkpoint, out_path, n_per_symbol=None, seed=0,
     }
     with open(out_path + ".manifest.json", "w") as fh:
         fh.write(dumps_strict(sidecar, indent=2) + "\n")
+    selection_out = out_path + ".selection.json"
+    if selection is not None:
+        with open(selection_out, "w") as fh:
+            fh.write(dumps_strict(selection, indent=2) + "\n")
+    elif os.path.exists(selection_out):
+        # A stale selection artifact must never travel with a
+        # non-selected export.
+        os.remove(selection_out)
     return {s: list(stored[s].shape) for s in stored}
 
 
@@ -771,7 +1028,14 @@ def _cfg_from_args(args):
     cfg = dict(DEFAULTS)
     if getattr(args, "config", None):
         with open(args.config) as fh:
-            cfg.update(json.load(fh))
+            overrides = loads_strict(fh.read())
+        unknown = sorted(set(overrides) - set(DEFAULTS))
+        if unknown:
+            raise ValueError(
+                f"config file has unknown keys {unknown}; "
+                "unregistered configuration cannot drift in "
+                "silently")
+        cfg.update(overrides)
     for key in DEFAULTS:
         value = getattr(args, key, None)
         if value is not None:
@@ -796,6 +1060,10 @@ def main(argv=None):
         p.add_argument("--exploratory", action="store_true",
                        help="allow manifest-free cache loading; "
                             "results cannot enter the official gate")
+        p.add_argument("--campaign-manifest",
+                       help="approved campaign manifest; "
+                            "required for official training "
+                            "and export admission")
 
     def train_args(p):
         p.add_argument("--arch", required=True,
@@ -843,14 +1111,15 @@ def main(argv=None):
                            indent=2))
         return 0
     if args.command == "generate":
-        shapes = export_npz(args.checkpoint, args.out,
-                            n_per_symbol=args.n_per_symbol, seed=args.seed,
-                            cache_dir=args.cache_dir,
-                            data_root=args.data_root,
-                            manifest_path=args.manifest,
-                            fixture=args.fixture,
-                            regime_source=args.regime_source,
-                            exploratory=args.exploratory)
+        shapes = export_npz(
+            args.checkpoint, args.out,
+            n_per_symbol=args.n_per_symbol, seed=args.seed,
+            cache_dir=args.cache_dir, data_root=args.data_root,
+            manifest_path=args.manifest, fixture=args.fixture,
+            regime_source=args.regime_source,
+            exploratory=args.exploratory,
+            campaign=(load_campaign(args.campaign_manifest)
+                      if args.campaign_manifest else None))
         print(dumps_strict({"npz": args.out, "shapes": shapes},
                            indent=2))
         return 0
@@ -863,7 +1132,9 @@ def main(argv=None):
             manifest_path=args.manifest, jobs=args.jobs,
             exploratory=args.exploratory)
     train(cfg, train_split, val_split, args.out,
-          resume=args.resume)
+          resume=args.resume,
+          campaign=(load_campaign(args.campaign_manifest)
+                    if args.campaign_manifest else None))
     return 0
 
 

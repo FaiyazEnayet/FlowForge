@@ -220,20 +220,29 @@ be unique, and reconciliation totals must agree with the arrays.
 Official training and export require the split manifest alongside
 the cache; manifest-free loading is explicitly exploratory only.
 
-Official synthetic scoring requires the complete versioned sidecar
-(schema flowforge-depth-generated-v3) written at export, recomputes
-per-symbol array digests in stored dtype, and rejects reordered or
-modified arrays, missing checkpoint or experiment identity, fixture
-exports, tiled conditioning, exploratory training ancestry, and any
-checkpoint other than the registered selected best.pt. The sidecar
-carries training seed and sampling seed separately, the immutable
-input mode and training manifest identity from training time, and
-the architecture; the report preserves the sampling seed. The gate
-consumes complete scoring reports only, never detached scores or
-identities, aggregates internally over the registered training seed
-panel, and requires the registered sampling seed. The numerical
-comparison helper is labeled numerical only and cannot issue an
-official decision. Scoring the sealed test split additionally requires
+Official synthetic scoring requires the approved campaign
+manifest and the campaign evidence ledger. Admission derives
+from the campaign alone: protocol hash (gate threshold and
+comparison rules inside), split manifest, train and validation
+array fingerprints, seed panel, sampling seed, and the frozen
+configuration for the run's architecture and training seed,
+checkpoint-selection population included. A cache that would
+fail preflight cannot produce an official report. Scoring also
+requires the complete sidecar (schema
+flowforge-depth-generated-v4) and the independent selection
+artifact beside the export, cross-checked field by field, so a
+post-export sidecar edit cannot upgrade checkpoint role. The
+scorer appends the report digest to the evidence ledger before
+returning the report. The gate consumes complete scorer-schema
+reports, selection artifacts, and ledger entries; derives
+panel, sampling seed, configurations, baseline identity, and
+fingerprints from the campaign with no caller duplicates;
+rejects repeated experiment, lineage, attempt, or checkpoint
+evidence under different seed labels; and requires the exact
+approved baseline report including its training identity. The
+numerical comparison helper is labeled numerical only and
+cannot issue an official decision. Full inventory:
+docs/depth-official-path.md. Scoring the sealed test split additionally requires
 a frozen confirmation authorization artifact naming the manifest
 hash and protocol revisions, checked before any test recording or
 cache is loaded.
@@ -246,17 +255,21 @@ Before official training or scoring, run the strict preflight:
         --baseline-report examples/depth_benchmark_val_results.json
 
 Every check is a measurable assertion against a frozen campaign
-manifest approved before training: protocol hash, split manifest
-SHA-256, train and validation array fingerprints (window ids,
-conditioning, and target values), approved baseline report
-SHA-256 with complete score bodies, and the registered training
-seed panel. Editing protocol constants, emptying baseline score
+manifest (schema flowforge-depth-campaign-v2) approved before
+training: protocol hash including the gate threshold and
+comparison rules, split manifest SHA-256, train and validation
+array fingerprints (window ids, conditioning, and target
+values), approved baseline report SHA-256 and canonical digest
+with complete score bodies, registered training seed panel,
+sampling seed, candidate architectures, and one frozen
+configuration per experiment. Editing protocol constants, emptying baseline score
 bodies, or changing target arrays while preserving window ids and
 regimes fails preflight. Split and test-partition metadata
 disjointness, cache provenance with complete digests, required
 symbol sets, window reconciliation, and storage headroom are also
 checked. A candidate campaign manifest can be generated with
---write-campaign-manifest and --registered-seeds; it becomes the
+--write-campaign-manifest, --registered-seeds, and
+--sampling-seed; it becomes the
 frozen anchor only once approved and recorded, and generation
 alone approves nothing. It establishes that this command did not read
 test recordings; historical non-access needs an access policy and

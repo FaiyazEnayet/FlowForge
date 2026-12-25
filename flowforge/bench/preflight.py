@@ -35,41 +35,22 @@ import sys
 
 import numpy as np
 
-from .data import (EXTRACTION_REVISION, FEATURE_NAMES, HISTORY,
-                   REGIME_NAMES, WINDOW, array_digest,
-                   canonical_json_sha256, load_manifest,
+from .campaign import (
+    CAMPAIGN_REQUIRED_FIELDS, CAMPAIGN_SCHEMA, REGISTERED_PROTOCOL,
+    REQUIRED_BASELINES, REQUIRED_SYMBOLS, array_fingerprint,
+    campaign_hash, campaign_problems, default_experiment,
+    is_genuine_int, protocol_hash, registered_protocol,
+    report_digest)
+from .data import (WINDOW, array_digest, load_manifest,
                    load_split_windows, manifest_sha256,
                    ordered_ids_hash, split_sessions, window_ids)
-from .gate import PRIMARY_RETRIEVAL, REQUIRED_BASELINES, REQUIRED_SYMBOLS
 from .metrics import METRIC_REVISION
 from .strict_json import dumps_strict, loads_strict
 
-CAMPAIGN_SCHEMA = "flowforge-depth-campaign-v1"
-CAMPAIGN_REQUIRED_FIELDS = (
-    "schema", "protocol_hash", "split_manifest_sha256",
-    "train_array_fingerprint", "val_array_fingerprint",
-    "baseline_report_sha256", "registered_seeds",
-)
-
-# Registered protocol identity. The frozen campaign manifest
-# carries the approved hash of this protocol; editing any
-# constant changes the computed hash and fails preflight against
-# the frozen value.
-REGISTERED_PROTOCOL = {
-    "metric_revision": METRIC_REVISION,
-    "extraction_revision": EXTRACTION_REVISION,
-    "window": WINDOW,
-    "history": HISTORY,
-    "features": list(FEATURE_NAMES),
-    "regimes": list(REGIME_NAMES),
-    "required_symbols": list(REQUIRED_SYMBOLS),
-    "required_baselines": list(REQUIRED_BASELINES),
-    "primary_retrieval": PRIMARY_RETRIEVAL,
-}
-
-
-def protocol_hash():
-    return canonical_json_sha256(REGISTERED_PROTOCOL)
+__all__ = ["CAMPAIGN_SCHEMA", "REGISTERED_PROTOCOL",
+           "array_fingerprint", "build_campaign_manifest",
+           "protocol_hash", "registered_protocol",
+           "run_preflight"]
 
 
 def _split_identity(manifest, split, windows, meta):
@@ -101,15 +82,6 @@ def _split_identity(manifest, split, windows, meta):
     }
 
 
-def array_fingerprint(identity):
-    """Fingerprint binding target values, ids, and conditioning."""
-    return canonical_json_sha256({
-        key: identity[key] for key in (
-            "manifest_sha256", "split", "extraction_revision",
-            "symbols", "ordered_window_ids_hash",
-            "conditioning_hash", "target_array_hash",
-            "windows_per_symbol")})
-
 
 def _load_identities(manifest, cache_dir, data_root):
     identities, loaded, errors = {}, [], {}
@@ -132,7 +104,9 @@ def _load_identities(manifest, cache_dir, data_root):
 
 def build_campaign_manifest(manifest_path, cache_dir,
                             baseline_report_path, registered_seeds,
-                            data_root=None):
+                            data_root=None, sampling_seed=0,
+                            candidate_archs=("flow", "transformer"),
+                            experiments=None):
     """Candidate campaign manifest from current approved inputs.
 
     The output is a candidate until approved and frozen
@@ -145,15 +119,23 @@ def build_campaign_manifest(manifest_path, cache_dir,
         raise ValueError(
             f"cannot build campaign manifest; cache errors {errors}")
     with open(baseline_report_path, "rb") as fh:
-        baseline_sha = hashlib.sha256(fh.read()).hexdigest()
+        baseline_bytes = fh.read()
+    baseline_sha = hashlib.sha256(baseline_bytes).hexdigest()
+    baseline_digest = report_digest(
+        loads_strict(baseline_bytes.decode()))
     seeds = list(registered_seeds)
     if not seeds or len(set(seeds)) != len(seeds) or any(
-            not isinstance(s, int) or isinstance(s, bool)
-            for s in seeds):
+            not is_genuine_int(s) for s in seeds):
         raise ValueError(
             f"registered seed panel {seeds!r} must be non-empty "
-            "unique integers")
-    return {
+            "unique genuine integers")
+    if not is_genuine_int(sampling_seed):
+        raise ValueError("sampling_seed must be a genuine integer")
+    archs = list(candidate_archs)
+    if experiments is None:
+        experiments = [default_experiment(arch, seed)
+                       for arch in archs for seed in seeds]
+    campaign = {
         "schema": CAMPAIGN_SCHEMA,
         "protocol_hash": protocol_hash(),
         "split_manifest_sha256": manifest_sha256(manifest),
@@ -162,35 +144,21 @@ def build_campaign_manifest(manifest_path, cache_dir,
         "val_array_fingerprint": array_fingerprint(
             identities["val"]),
         "baseline_report_sha256": baseline_sha,
+        "baseline_report_digest": baseline_digest,
         "registered_seeds": seeds,
+        "sampling_seed": sampling_seed,
+        "candidate_archs": archs,
+        "experiments": experiments,
     }
-
-
-def _campaign_problems(campaign):
-    if not isinstance(campaign, dict):
-        return ["campaign manifest is not an object"]
-    problems = [f"campaign manifest missing {field}"
-                for field in CAMPAIGN_REQUIRED_FIELDS
-                if field not in campaign]
+    problems = campaign_problems(campaign)
     if problems:
-        return problems
-    if campaign["schema"] != CAMPAIGN_SCHEMA:
-        problems.append(
-            f"campaign schema {campaign['schema']!r} is not "
-            f"{CAMPAIGN_SCHEMA!r}")
-    for field in CAMPAIGN_REQUIRED_FIELDS[1:-1]:
-        value = campaign[field]
-        if not isinstance(value, str) or len(value) != 64:
-            problems.append(f"campaign {field} is not a SHA-256")
-    seeds = campaign["registered_seeds"]
-    if not isinstance(seeds, list) or not seeds \
-            or len(set(seeds)) != len(seeds) or any(
-                not isinstance(s, int) or isinstance(s, bool)
-                for s in seeds):
-        problems.append(
-            f"registered_seeds {seeds!r} must be a non-empty "
-            "list of unique integers")
-    return problems
+        raise ValueError("candidate campaign manifest invalid: "
+                         + "; ".join(problems))
+    return campaign
+
+
+
+_campaign_problems = campaign_problems
 
 
 def _baseline_body_problems(report, val_identity):
@@ -216,6 +184,7 @@ def _baseline_body_problems(report, val_identity):
                         "conditional", "validity"):
                 value = row.get(key)
                 if not isinstance(value, (int, float)) \
+                        or isinstance(value, bool) \
                         or not math.isfinite(float(value)):
                     problems.append(
                         f"baseline {symbol} {method} {key} is "
@@ -274,6 +243,13 @@ def run_preflight(manifest_path, cache_dir, campaign_manifest_path,
           bool(campaign.get("registered_seeds")),
           f"registered training seeds "
           f"{campaign.get('registered_seeds')}")
+    check("campaign_sampling_seed_and_configs_frozen",
+          is_genuine_int(campaign.get("sampling_seed"))
+          and bool(campaign.get("experiments")),
+          f"sampling seed {campaign.get('sampling_seed')}, "
+          f"archs {campaign.get('candidate_archs')}, "
+          f"{len(campaign.get('experiments') or [])} frozen "
+          "experiment configurations")
     splits = {name: {(r["symbol"], r["session"]) for r in rows}
               for name, rows in manifest["splits"].items()}
     names = sorted(splits)
@@ -395,6 +371,9 @@ def run_preflight(manifest_path, cache_dir, campaign_manifest_path,
         "manifest_sha256": actual_manifest_hash,
         "protocol_hash": protocol_hash(),
         "registered_seeds": campaign.get("registered_seeds"),
+        "sampling_seed": campaign.get("sampling_seed"),
+        "campaign_hash": (campaign_hash(campaign)
+                          if campaign else None),
         "environment": {"python": sys.version.split()[0],
                         "numpy": np.__version__,
                         "platform": platform.platform()},
@@ -416,6 +395,13 @@ def main(argv=None):
                         help="comma-separated training seeds, "
                              "required with "
                              "--write-campaign-manifest")
+    parser.add_argument("--sampling-seed", type=int, default=0,
+                        help="registered sampling seed frozen "
+                             "into a candidate campaign")
+    parser.add_argument("--candidate-archs", default="flow,transformer",
+                        help="comma-separated candidate "
+                             "architectures for a candidate "
+                             "campaign")
     parser.add_argument("--out")
     args = parser.parse_args(argv)
     if args.write_campaign_manifest:
@@ -425,7 +411,11 @@ def main(argv=None):
         campaign = build_campaign_manifest(
             args.manifest, args.cache_dir, args.baseline_report,
             [int(s) for s in args.registered_seeds.split(",")],
-            data_root=args.data_root)
+            data_root=args.data_root,
+            sampling_seed=args.sampling_seed,
+            candidate_archs=tuple(
+                a.strip() for a in
+                args.candidate_archs.split(",") if a.strip()))
         with open(args.write_campaign_manifest, "w") as fh:
             fh.write(dumps_strict(campaign, indent=2) + "\n")
         print(dumps_strict(campaign, indent=2))

@@ -56,8 +56,8 @@ both tracks race under identical conditions.
 
 ## 5. Bake-off runs
 
-    python -m flowforge.depth_models train --arch flow --cache-dir depth-cache --manifest depth-cache/split-manifest.json --out runs/flow-seed0
-    python -m flowforge.depth_models train --arch transformer --cache-dir depth-cache --manifest depth-cache/split-manifest.json --out runs/transformer-seed0
+    python -m flowforge.depth_models train --arch flow --cache-dir depth-cache --manifest depth-cache/split-manifest.json --campaign-manifest depth-cache/campaign-manifest.json --out runs/flow-seed0
+    python -m flowforge.depth_models train --arch transformer --cache-dir depth-cache --manifest depth-cache/split-manifest.json --campaign-manifest depth-cache/campaign-manifest.json --out runs/transformer-seed0
 
 Defaults are the frozen bake-off budget: 8000 steps, batch 64,
 evaluation every 1000 steps on all validation windows per symbol,
@@ -84,7 +84,7 @@ Before training, run the strict preflight and stop if it fails:
 If power cuts or the run stops, resume from last.pt, never best.pt:
 
     ls runs/flow-seed0
-    python -m flowforge.depth_models train --arch flow --cache-dir depth-cache --manifest depth-cache/split-manifest.json --out runs/flow-seed0 --resume runs/flow-seed0/last.pt
+    python -m flowforge.depth_models train --arch flow --cache-dir depth-cache --manifest depth-cache/split-manifest.json --campaign-manifest depth-cache/campaign-manifest.json --out runs/flow-seed0 --resume runs/flow-seed0/last.pt
 
 Resume restores model, optimizer, batcher and torch RNG, AMP
 scaler, early-stopping state, and elapsed budget, and rejects
@@ -109,20 +109,24 @@ or refuses to resume.
 
 ## 6. Generate and score
 
-    python -m flowforge.depth_models generate --checkpoint runs/flow-seed0/best.pt --cache-dir depth-cache --manifest depth-cache/split-manifest.json --out runs/gen-flow.npz
-    python -m flowforge.depth_models generate --checkpoint runs/transformer-seed0/best.pt --cache-dir depth-cache --manifest depth-cache/split-manifest.json --out runs/gen-transformer.npz
-    python -m flowforge.bench --data-root . --manifest depth-cache/split-manifest.json --split val --cache-dir depth-cache --synthetic-npz runs/gen-flow.npz --official --out runs/report-flow.json --md runs/leaderboard-flow.md
-    python -m flowforge.bench --data-root . --manifest depth-cache/split-manifest.json --split val --cache-dir depth-cache --synthetic-npz runs/gen-transformer.npz --official --out runs/report-transformer.json --md runs/leaderboard-transformer.md
+    python -m flowforge.depth_models generate --checkpoint runs/flow-seed0/best.pt --cache-dir depth-cache --manifest depth-cache/split-manifest.json --campaign-manifest depth-cache/campaign-manifest.json --seed 0 --out runs/gen-flow.npz
+    python -m flowforge.depth_models generate --checkpoint runs/transformer-seed0/best.pt --cache-dir depth-cache --manifest depth-cache/split-manifest.json --campaign-manifest depth-cache/campaign-manifest.json --seed 0 --out runs/gen-transformer.npz
+    python -m flowforge.bench --data-root . --manifest depth-cache/split-manifest.json --split val --cache-dir depth-cache --synthetic-npz runs/gen-flow.npz --official --campaign-manifest depth-cache/campaign-manifest.json --evidence-ledger runs/evidence-ledger.jsonl --out runs/report-flow.json --md runs/leaderboard-flow.md
+    python -m flowforge.bench --data-root . --manifest depth-cache/split-manifest.json --split val --cache-dir depth-cache --synthetic-npz runs/gen-transformer.npz --official --campaign-manifest depth-cache/campaign-manifest.json --evidence-ledger runs/evidence-ledger.jsonl --out runs/report-transformer.json --md runs/leaderboard-transformer.md
 
 Generation first verifies the checkpoint training, validation,
-and normalizer fingerprints against the supplied data, then writes
-a provenance sidecar beside each npz (gen-flow.npz.manifest.json)
-binding the stored arrays by digest to the checkpoint, experiment,
-training seed, sampling seed, input mode, population, and
-conditioning. Generate only from best.pt, the registered selected
-checkpoint: official scoring rejects last.pt exports, exploratory
-training ancestry, reordered or modified arrays, incomplete
-sidecars, fixture exports, and tiled conditioning.
+and normalizer fingerprints against the supplied data and the
+campaign configuration, then writes a sidecar v4 beside each npz
+(gen-flow.npz.manifest.json) plus the independent selection
+artifact (gen-flow.npz.selection.json). The sampling seed must
+equal the campaign sampling seed (0 in the candidate campaign).
+Generate only from best.pt, the registered selected checkpoint:
+official scoring rejects last.pt exports, post-export sidecar
+edits, exploratory ancestry, reordered or modified arrays,
+incomplete sidecars, fixture exports, tiled conditioning, and
+caches that would fail preflight. Scoring appends each report
+digest to runs/evidence-ledger.jsonl; keep that file with the
+campaign record and send it back with the reports.
 
 ## 7. Send back
 
@@ -132,6 +136,9 @@ sidecars, fixture exports, and tiled conditioning.
     runs/transformer-seed0/heartbeat.jsonl
     runs/report-flow.json
     runs/report-transformer.json
+    runs/evidence-ledger.jsonl
+    runs/flow-seed0/selection.json
+    runs/transformer-seed0/selection.json
     runs/leaderboard-flow.md
     runs/leaderboard-transformer.md
 

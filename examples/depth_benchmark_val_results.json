@@ -26,6 +26,10 @@
       "BTCUSDT": "a0fb9e48b0ef683b96aa9f6a015f2a13718cb9af157ca3e38624fe7af951246d",
       "ETHUSDT": "43674f83dc59fa76856c70d7bfd07a4eebea1bb2810a22e664fadebe7f30fe61"
     },
+    "windows_per_symbol": {
+      "BTCUSDT": 1380,
+      "ETHUSDT": 1380
+    },
     "scoring_mode": "baselines"
   },
   "train_identity": {
@@ -48,7 +52,12 @@
     "target_array_hash": {
       "BTCUSDT": "ef5879bb6331d6e9e813f7c19c6f4962456cc7905ca853d2c80875711aed926e",
       "ETHUSDT": "40b9c654104e49cf764d561e8ccdeea2303b3d0dc29575d526973539a2ff4907"
-    }
+    },
+    "windows_per_symbol": {
+      "BTCUSDT": 5208,
+      "ETHUSDT": 5208
+    },
+    "scoring_mode": "baselines"
   },
   "history_steps": 60,
   "regime_features": [
@@ -137,6 +146,7 @@
     "gaussian_var_projected_diagnostic": "DIAGNOSTIC ONLY, VAR output after the neural generators' physical projection, for validity asymmetry accounting"
   },
   "synthetic_sidecar": null,
+  "campaign_hash": null,
   "results": {
     "BTCUSDT": {
       "persistence": {
@@ -1845,5 +1855,5 @@
       }
     }
   },
-  "runtime_seconds": 18.14
+  "runtime_seconds": 17.17
 }

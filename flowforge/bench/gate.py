@@ -1,46 +1,47 @@
 """Machine-enforced bake-off gate for the depth benchmark.
 
-The gate was previously documented prose. This module makes it an
-auditable decision object: every criterion carries its value,
-comparator, threshold, and pass/fail outcome, per asset and pooled.
-Oracle and diagnostic methods are rejected categorically as
-candidates and as comparators. The 5 percent relative improvement
-rule is a registered resource decision rule, not a scientific
-constant (docs/depth-benchmark.md).
+One authoritative admission path: the approved campaign
+manifest (bench/campaign.py) is the single source for the seed
+panel, sampling seed, allowed configurations, baseline identity,
+and data fingerprints. evaluate_gate takes no panel, sampling
+seed, or identity arguments that could disagree with it.
 
-Fail-closed identity discipline (Dec 24 2026 re-audit fix): the
-official gate requires complete candidate and baseline identities
-bound to the frozen validation split, the registered metric and
-extraction revisions, the identical ordered window population, and
-the identical conditioning vectors for both registered symbols.
-Missing identity never compares equal to missing identity. The
-official gate consumes complete scoring reports and aggregates
-the registered seed panel internally; detached score dicts are
-not an official input. The purely numerical comparison lives in
-evaluate_gate_numerical for unit tests; its output is labeled
-numerical-only and cannot issue an official scale decision.
+Every candidate report must carry the complete scorer schema,
+match its independent selection artifact and evidence-ledger
+entry, use a distinct registered experiment, and match the
+campaign configuration for its architecture and training seed.
+The baseline must be the exact approved report, training
+identity included. The purely numerical comparison lives in
+evaluate_gate_numerical; its output is labeled numerical-only
+and cannot issue an official scale decision.
 """
 
 from __future__ import annotations
 
 import math
 
-PRIMARY_RETRIEVAL = "causal_regime_retrieval"
-REQUIRED_BASELINES = ("chunk_copy", "persistence", PRIMARY_RETRIEVAL)
-RELATIVE_IMPROVEMENT = 0.05
-REQUIRED_SYMBOLS = ("BTCUSDT", "ETHUSDT")
-EXPECTED_SPLIT = "val"
-EXPECTED_METRIC_REVISION = "depth-metrics-v2"
-EXPECTED_EXTRACTION_REVISION = "depth-extract-v3"
+from . import campaign as campaign_mod
+from .campaign import (
+    EXPECTED_SPLIT, GENERATED_SIDECAR_SCHEMA, PRIMARY_RETRIEVAL,
+    RELATIVE_IMPROVEMENT, REQUIRED_BASELINES, REQUIRED_SYMBOLS,
+    SIDECAR_REQUIRED_FIELDS, array_fingerprint, campaign_hash,
+    campaign_problems, is_genuine_int, is_hex64,
+    ledger_entry_problems, registered_experiment, report_digest,
+    selection_digest, selection_problems)
+from .data import EXTRACTION_REVISION
+from .metrics import METRIC_REVISION
+
+EXPECTED_METRIC_REVISION = METRIC_REVISION
+EXPECTED_EXTRACTION_REVISION = EXTRACTION_REVISION
+EXPECTED_SIDECAR_SCHEMA = GENERATED_SIDECAR_SCHEMA
 _IDENTITY_SCALARS = {
-    "manifest_sha256": None,  # any non-empty string, must match
+    "manifest_sha256": None,
     "split": EXPECTED_SPLIT,
     "metric_revision": EXPECTED_METRIC_REVISION,
     "extraction_revision": EXPECTED_EXTRACTION_REVISION,
 }
 _IDENTITY_HASH_MAPS = ("ordered_window_ids_hash", "conditioning_hash",
                        "target_array_hash")
-EXPECTED_SIDECAR_SCHEMA = "flowforge-depth-generated-v3"
 
 
 def _is_diagnostic(method):
@@ -55,6 +56,13 @@ def _identity_problems(identity, label):
         return [f"{label} identity is missing or empty; the official "
                 "gate requires a complete comparison identity"]
     problems = []
+    allowed = set(_IDENTITY_SCALARS) | {"symbols", "scoring_mode",
+                                        "windows_per_symbol"} \
+        | set(_IDENTITY_HASH_MAPS)
+    extra = sorted(set(identity) - allowed)
+    if extra:
+        problems.append(f"{label} identity has unknown fields "
+                        f"{extra}")
     for key, expected in _IDENTITY_SCALARS.items():
         value = identity.get(key)
         if not isinstance(value, str) or not value:
@@ -86,10 +94,10 @@ def _identity_problems(identity, label):
                 f"{sorted(hashes)}, registered symbols are "
                 f"{list(REQUIRED_SYMBOLS)}")
         for symbol, digest in hashes.items():
-            if not isinstance(digest, str) or not digest:
+            if not is_hex64(digest):
                 problems.append(
-                    f"{label} identity {key}[{symbol}] is missing "
-                    "or empty")
+                    f"{label} identity {key}[{symbol}] is not a "
+                    "SHA-256")
     return problems
 
 
@@ -154,6 +162,11 @@ def aggregate_seed_results(seed_results, registered_seeds):
                 "scores; detached score dicts cannot be aggregated")
         entries.append((entry["seed"], entry["scores"]))
     seeds = [seed for seed, _ in entries]
+    if any(not is_genuine_int(seed) for seed in seeds):
+        raise ValueError(
+            f"seed results carry non-integer training seeds "
+            f"{seeds!r}; boolean or float seeds never match a "
+            "registered panel")
     if len(set(seeds)) != len(seeds):
         raise ValueError(f"duplicate seed results: {seeds}")
     if set(seeds) != set(registered):
@@ -207,6 +220,7 @@ def _criterion(name, value, comparator, threshold, passed, detail=""):
 
 def _finite_components(score):
     return all(isinstance(score.get(k), (int, float))
+               and not isinstance(score.get(k), bool)
                and math.isfinite(float(score[k]))
                for k in ("composite", "marginal", "temporal",
                          "conditional", "validity"))
@@ -284,7 +298,7 @@ def evaluate_gate_numerical(candidate_scores, baseline_scores,
                 cand.get(component), PRIMARY_RETRIEVAL,
                 retrieval.get(component),
                 usable and cand[component] <= retrieval[component]))
-        threshold = (1.0 - RELATIVE_IMPROVEMENT) \
+        threshold = (1.0 - campaign_mod.RELATIVE_IMPROVEMENT) \
             * retrieval["composite"] \
             if _finite_components(retrieval) else float("nan")
         criteria.append(_criterion(
@@ -326,7 +340,8 @@ def evaluate_gate_numerical(candidate_scores, baseline_scores,
         "official": False,
         "candidate_method": candidate_method,
         "primary_retrieval": PRIMARY_RETRIEVAL,
-        "relative_improvement_rule": RELATIVE_IMPROVEMENT,
+        "relative_improvement_rule":
+            campaign_mod.RELATIVE_IMPROVEMENT,
         "symbols": symbols,
         "numerical_passed": passed,
         "decision": "numerical_only_not_official_approval",
@@ -334,16 +349,104 @@ def evaluate_gate_numerical(candidate_scores, baseline_scores,
     }
 
 
-def _report_problems(report, label, expected_mode):
-    """Structural problems in one complete scoring report.
+def _score_row_problems(row, label):
+    problems = []
+    if not isinstance(row, dict) or not row:
+        return [f"{label} is missing or empty"]
+    if row.get("metric_revision") != EXPECTED_METRIC_REVISION:
+        problems.append(
+            f"{label} metric_revision is "
+            f"{row.get('metric_revision')!r}, registered value is "
+            f"{EXPECTED_METRIC_REVISION!r}; score rows cannot "
+            "carry a stale revision under a current identity")
+    for key in ("composite", "marginal", "temporal",
+                "conditional", "validity"):
+        value = row.get(key)
+        if not isinstance(value, (int, float)) \
+                or isinstance(value, bool) \
+                or not math.isfinite(float(value)):
+            problems.append(f"{label} {key} is missing or "
+                            "nonfinite")
+    if not isinstance(row.get("estimable"), bool):
+        problems.append(f"{label} estimable flag is missing")
+    if not is_genuine_int(row.get("n_real_windows")) \
+            or row["n_real_windows"] <= 0:
+        problems.append(f"{label} n_real_windows is missing or "
+                        "malformed")
+    return problems
 
-    The official gate consumes whole reports, never detached
-    score and identity dicts, so scores cannot be associated
-    with an identity they were not produced under.
+
+def _train_identity_problems(report, label):
+    identity = report.get("train_identity")
+    if not isinstance(identity, dict) or not identity:
+        return [f"{label} train_identity is missing; the "
+                "approved baseline and candidate reports bind "
+                "the training population they were produced "
+                "against"]
+    problems = []
+    if identity.get("split") != "train":
+        problems.append(f"{label} train_identity split is "
+                        f"{identity.get('split')!r}, expected "
+                        "'train'")
+    if identity.get("symbols") != list(REQUIRED_SYMBOLS):
+        problems.append(f"{label} train_identity symbols are "
+                        "not the registered set")
+    if not is_hex64(identity.get("manifest_sha256")):
+        problems.append(f"{label} train_identity "
+                        "manifest_sha256 is not a SHA-256")
+    if identity.get("extraction_revision") \
+            != EXPECTED_EXTRACTION_REVISION:
+        problems.append(f"{label} train_identity "
+                        "extraction_revision is not registered")
+    for key in _IDENTITY_HASH_MAPS:
+        hashes = identity.get(key)
+        if not isinstance(hashes, dict) \
+                or set(hashes) != set(REQUIRED_SYMBOLS) or any(
+                    not is_hex64(v) for v in hashes.values()):
+            problems.append(f"{label} train_identity {key} is "
+                            "incomplete")
+    counts = identity.get("windows_per_symbol")
+    if not isinstance(counts, dict) \
+            or set(counts) != set(REQUIRED_SYMBOLS) or any(
+                not is_genuine_int(v) or v <= 0
+                for v in counts.values()):
+        problems.append(f"{label} train_identity "
+                        "windows_per_symbol is incomplete")
+    return problems
+
+
+def _report_problems(report, label, expected_mode):
+    """Complete scorer-schema problems in one report.
+
+    The gate validates the same required fields the official
+    scorer produces, so a minimal hand-assembled report that
+    omits generated-array digests, checkpoint step, or training
+    identity cannot obtain approval the scorer would refuse.
     """
     if not isinstance(report, dict):
         return [f"{label} report is not an object"]
     problems = []
+    allowed = {"benchmark", "scoring_mode", "identity",
+               "train_identity", "metric_revision",
+               "extraction_revision", "split", "seed", "results",
+               "campaign_hash", "synthetic_sidecar",
+               "confirmation_authorization", "protocol",
+               "history_steps", "regime_features",
+               "excluded_windows_no_clean_history",
+               "reconciliation", "window_steps", "step_seconds",
+               "features", "manifest_rule", "conditioning",
+               "runtime_seconds"}
+    extra = sorted(set(report) - allowed)
+    if extra:
+        problems.append(f"{label} report has unknown fields "
+                        f"{extra}; the scorer schema is exact")
+    for field in ("benchmark", "scoring_mode", "identity",
+                  "train_identity", "metric_revision",
+                  "extraction_revision", "split", "seed",
+                  "results"):
+        if field not in report:
+            problems.append(f"{label} report missing required "
+                            f"field {field}")
     if report.get("scoring_mode") != expected_mode:
         problems.append(
             f"{label} scoring_mode is {report.get('scoring_mode')!r}; "
@@ -359,6 +462,10 @@ def _report_problems(report, label, expected_mode):
             problems.append(
                 f"{label} report {key} is {report.get(key)!r}, "
                 f"registered value is {expected!r}")
+    if not is_genuine_int(report.get("seed")):
+        problems.append(
+            f"{label} report seed {report.get('seed')!r} is not "
+            "a genuine integer sampling seed")
     identity = report.get("identity")
     if not isinstance(identity, dict):
         problems.append(f"{label} report identity is missing")
@@ -368,6 +475,14 @@ def _report_problems(report, label, expected_mode):
             f"{label} identity scoring_mode is "
             f"{identity.get('scoring_mode')!r}, expected "
             f"{expected_mode!r}")
+    counts = identity.get("windows_per_symbol")
+    if not isinstance(counts, dict) \
+            or set(counts) != set(REQUIRED_SYMBOLS) or any(
+                not is_genuine_int(v) or v <= 0
+                for v in counts.values()):
+        problems.append(f"{label} identity windows_per_symbol "
+                        "is incomplete")
+    problems += _train_identity_problems(report, label)
     results = report.get("results")
     if not isinstance(results, dict) \
             or sorted(results) != sorted(REQUIRED_SYMBOLS):
@@ -383,151 +498,408 @@ def _report_problems(report, label, expected_mode):
         if not isinstance(rows, dict):
             problems.append(f"{label} results[{symbol}] is missing")
             continue
+        if set(rows) != set(methods) and expected_mode == "official":
+            problems.append(
+                f"{label} results[{symbol}] methods "
+                f"{sorted(rows)} are not exactly {list(methods)}")
+        if expected_mode != "official" and not set(
+                REQUIRED_BASELINES) <= set(rows):
+            problems.append(
+                f"{label} results[{symbol}] is missing required "
+                "baseline methods")
         for method in methods:
-            row = rows.get(method)
-            if not isinstance(row, dict):
-                problems.append(
-                    f"{label} results[{symbol}][{method}] is missing")
-                continue
-            if row.get("metric_revision") != EXPECTED_METRIC_REVISION:
+            problems += _score_row_problems(
+                rows.get(method),
+                f"{label} results[{symbol}][{method}]")
+            row = rows.get(method) or {}
+            expected_n = counts.get(symbol) \
+                if isinstance(counts, dict) else None
+            if expected_n is not None \
+                    and row.get("n_real_windows") != expected_n:
                 problems.append(
                     f"{label} results[{symbol}][{method}] "
-                    f"metric_revision is "
-                    f"{row.get('metric_revision')!r}, registered "
-                    f"value is {EXPECTED_METRIC_REVISION!r}; score "
-                    "rows cannot carry a stale revision under a "
-                    "current identity")
+                    "n_real_windows does not match the identity "
+                    "population")
+            if expected_mode == "official" \
+                    and row.get("n_gen_windows") != expected_n:
+                problems.append(
+                    f"{label} results[{symbol}][{method}] "
+                    "n_gen_windows does not match the identity "
+                    "population")
     return problems
 
 
 def _candidate_sidecar_problems(report):
-    """Ancestry problems in one candidate report's sidecar."""
+    """Complete sidecar schema and ancestry problems.
+
+    Same required-field list the scorer enforces
+    (campaign.SIDECAR_REQUIRED_FIELDS), with type rules: genuine
+    integer seeds and step, SHA-256 digests, per-symbol array
+    digests and window counts.
+    """
     sidecar = report.get("synthetic_sidecar")
     if not isinstance(sidecar, dict):
         return ["candidate report synthetic_sidecar is missing; "
                 "official evidence must carry its export sidecar"]
-    problems = []
-    if sidecar.get("schema") != EXPECTED_SIDECAR_SCHEMA:
+    problems = [f"sidecar missing required field {field}"
+                for field in SIDECAR_REQUIRED_FIELDS
+                if field not in sidecar]
+    extra = sorted(set(sidecar) - set(SIDECAR_REQUIRED_FIELDS))
+    if extra:
+        problems.append(f"sidecar has unknown fields {extra}; "
+                        "the scorer schema is exact")
+    if problems:
+        return problems
+    if sidecar["schema"] != EXPECTED_SIDECAR_SCHEMA:
         problems.append(
-            f"sidecar schema {sidecar.get('schema')!r} is not "
+            f"sidecar schema {sidecar['schema']!r} is not "
             f"{EXPECTED_SIDECAR_SCHEMA!r}")
-    if sidecar.get("input_mode") != "official":
+    if sidecar["input_mode"] != "official":
         problems.append(
-            f"sidecar input_mode is {sidecar.get('input_mode')!r}; "
+            f"sidecar input_mode is {sidecar['input_mode']!r}; "
             "exploratory or fixture ancestry cannot enter the "
             "official gate")
-    if sidecar.get("export_input_mode") != "official":
+    if sidecar["export_input_mode"] != "official":
         problems.append(
             f"sidecar export_input_mode is "
-            f"{sidecar.get('export_input_mode')!r}; official "
-            "exports are produced against manifest-backed data")
-    if sidecar.get("checkpoint_role") != "best":
+            f"{sidecar['export_input_mode']!r}; official exports "
+            "are produced against manifest-backed data")
+    if sidecar["checkpoint_role"] != "best":
         problems.append(
             f"sidecar checkpoint_role is "
-            f"{sidecar.get('checkpoint_role')!r}; only the "
-            "registered selected best checkpoint may enter an "
-            "official comparison, never last.pt or an arbitrary "
-            "final checkpoint")
-    if sidecar.get("fixture") is not False:
+            f"{sidecar['checkpoint_role']!r}; only the registered "
+            "selected best checkpoint may enter an official "
+            "comparison, never last.pt")
+    if sidecar["fixture"] is not False:
         problems.append("fixture exports cannot enter the gate")
-    if sidecar.get("tiled_conditioning") is not False:
+    if sidecar["tiled_conditioning"] is not False:
         problems.append("tiled conditioning cannot enter the gate")
+    if sidecar["condition_source"] != EXPECTED_SPLIT:
+        problems.append("sidecar condition_source is not the "
+                        "validation split")
+    if sidecar["metric_revision"] != EXPECTED_METRIC_REVISION \
+            or sidecar["extraction_revision"] \
+            != EXPECTED_EXTRACTION_REVISION:
+        problems.append("sidecar revisions are not registered")
     identity = report.get("identity") or {}
-    if sidecar.get("training_manifest_sha256") \
+    if sidecar["training_manifest_sha256"] \
             != identity.get("manifest_sha256"):
         problems.append(
             "sidecar training_manifest_sha256 does not match the "
-            "scored manifest; the checkpoint was not trained "
-            "under the registered manifest")
-    if sidecar.get("manifest_sha256") \
-            != identity.get("manifest_sha256"):
+            "scored manifest")
+    if sidecar["manifest_sha256"] != identity.get("manifest_sha256"):
         problems.append("sidecar manifest_sha256 mismatch")
     for field in ("ordered_window_ids_hash", "conditioning_hash"):
-        if sidecar.get(field) != identity.get(field):
+        if sidecar[field] != identity.get(field):
             problems.append(
                 f"sidecar {field} does not match the report "
                 "identity; scores and identity are detached")
-    if sidecar.get("symbols") != list(REQUIRED_SYMBOLS):
+    if sidecar["symbols"] != list(REQUIRED_SYMBOLS):
         problems.append(
-            f"sidecar symbols {sidecar.get('symbols')!r} are not "
+            f"sidecar symbols {sidecar['symbols']!r} are not "
             f"the registered {list(REQUIRED_SYMBOLS)}")
-    if not isinstance(sidecar.get("training_seed"), int) \
-            or isinstance(sidecar.get("training_seed"), bool):
+    if not is_genuine_int(sidecar["training_seed"]):
+        problems.append("sidecar training_seed is not a genuine "
+                        "integer")
+    if not is_genuine_int(sidecar["sampling_seed"]):
         problems.append(
-            "sidecar training_seed is missing; training seed is "
-            "carried separately from sampling seed")
-    if sidecar.get("arch") not in ("flow", "transformer"):
+            f"sidecar sampling_seed {sidecar['sampling_seed']!r} "
+            "is not a genuine integer; missing or boolean seeds "
+            "never compare equal to a registered seed")
+    elif sidecar["sampling_seed"] != report.get("seed"):
+        problems.append("sidecar sampling_seed does not match "
+                        "the report seed")
+    if sidecar["arch"] not in ("flow", "transformer"):
         problems.append(
-            f"sidecar arch {sidecar.get('arch')!r} is not a "
+            f"sidecar arch {sidecar['arch']!r} is not a "
             "registered architecture")
-    if sidecar.get("sampling_seed") != report.get("seed"):
-        problems.append(
-            "sidecar sampling_seed does not match the report "
-            "seed")
-    for field in ("experiment_id", "lineage_id",
-                  "checkpoint_sha256"):
-        if not isinstance(sidecar.get(field), str) \
+    if not is_genuine_int(sidecar["checkpoint_step"]) \
+            or sidecar["checkpoint_step"] < 0:
+        problems.append("sidecar checkpoint_step is missing or "
+                        "malformed")
+    if not is_genuine_int(sidecar["gen_steps"]) \
+            or sidecar["gen_steps"] <= 0:
+        problems.append("sidecar gen_steps is malformed")
+    for field in ("checkpoint_sha256", "generator_config_hash",
+                  "config_hash", "campaign_hash",
+                  "selection_digest", "training_manifest_sha256",
+                  "manifest_sha256"):
+        if not is_hex64(sidecar[field]):
+            problems.append(f"sidecar {field} is not a SHA-256")
+    for field in ("experiment_id", "attempt_id", "lineage_id"):
+        if not isinstance(sidecar[field], str) \
                 or not sidecar[field]:
             problems.append(f"sidecar {field} is missing or empty")
+    for field in ("array_digests", "number_of_windows"):
+        value = sidecar[field]
+        if not isinstance(value, dict) \
+                or set(value) != set(REQUIRED_SYMBOLS):
+            problems.append(f"sidecar {field} must cover exactly "
+                            "the registered symbols")
+    digests = sidecar["array_digests"]
+    if isinstance(digests, dict) and any(
+            not is_hex64(digests.get(s)) for s in REQUIRED_SYMBOLS):
+        problems.append("sidecar array_digests are not SHA-256 "
+                        "values")
+    counts = sidecar["number_of_windows"]
+    if isinstance(counts, dict) and any(
+            not is_genuine_int(counts.get(s)) or counts[s] <= 0
+            for s in REQUIRED_SYMBOLS):
+        problems.append("sidecar number_of_windows is malformed")
+    if isinstance(counts, dict) \
+            and counts != identity.get("windows_per_symbol"):
+        problems.append(
+            "sidecar number_of_windows does not match the "
+            "identity population")
+    fingerprint = sidecar["data_fingerprint"]
+    if not isinstance(fingerprint, dict) or any(
+            not is_hex64(fingerprint.get(k))
+            for k in ("train", "val", "normalizer")):
+        problems.append("sidecar data_fingerprint must bind "
+                        "train, val, and normalizer SHA-256 values")
+    if not isinstance(sidecar["projection_report"], dict) \
+            or not sidecar["projection_report"]:
+        problems.append("sidecar projection_report is missing")
     return problems
 
 
-def evaluate_gate(candidate_reports, baseline_report, registered_seeds,
-                  registered_sampling_seed, candidate_method):
-    """Official gate over complete verified scoring reports.
+def _selection_match_problems(report, selection):
+    sidecar = report["synthetic_sidecar"]
+    pairs = (
+        ("experiment_id", sidecar["experiment_id"]),
+        ("attempt_id", sidecar["attempt_id"]),
+        ("lineage_id", sidecar["lineage_id"]),
+        ("training_seed", sidecar["training_seed"]),
+        ("arch", sidecar["arch"]),
+        ("input_mode", sidecar["input_mode"]),
+        ("training_manifest_sha256",
+         sidecar["training_manifest_sha256"]),
+        ("data_fingerprint", sidecar["data_fingerprint"]),
+        ("config_hash", sidecar["config_hash"]),
+        ("campaign_hash", sidecar["campaign_hash"]),
+        ("selected_step", sidecar["checkpoint_step"]),
+        ("selected_checkpoint_sha256",
+         sidecar["checkpoint_sha256"]),
+        ("checkpoint_role", sidecar["checkpoint_role"]),
+    )
+    problems = [f"selection artifact {field} does not match the "
+                "export sidecar; a post-export sidecar edit "
+                "cannot upgrade checkpoint eligibility"
+                for field, value in pairs
+                if selection.get(field) != value]
+    if sidecar["selection_digest"] != selection_digest(selection):
+        problems.append("sidecar selection_digest does not match "
+                        "the selection artifact")
+    return problems
+
+
+def evaluate_gate(candidate_reports, baseline_report, campaign,
+                  evidence_ledger, selection_artifacts,
+                  candidate_method):
+    """Official gate, admitted only through the campaign.
 
     candidate_reports is one official paired-scoring report per
-    registered training seed, exactly as run_benchmark produces
-    with official=True; baseline_report is the baselines report.
-    Aggregation over the registered seed panel happens inside
-    the gate. Detached score dicts, unregistered or duplicate
-    seeds, exploratory ancestry, non-best checkpoints, stale
-    score-row revisions, and mismatched identities are rejected
-    with ValueError, never approved.
+    registered training seed for candidate_method;
+    baseline_report is the approved baselines report; campaign
+    is the approved campaign manifest dict; evidence_ledger is
+    the scorer-appended ledger entries; selection_artifacts are
+    the independent per-run selection records. Panel, sampling
+    seed, allowed configurations, baseline identity, and data
+    fingerprints are derived from the campaign, never supplied
+    by the caller. Repeated experiment, lineage, attempt, or
+    checkpoint evidence under different seed labels is rejected.
     """
     if _is_diagnostic(candidate_method):
         raise ValueError(
             f"diagnostic method {candidate_method!r} cannot enter "
             "the gate")
+    problems = campaign_problems(campaign)
+    if problems:
+        raise ValueError("official gate rejected: "
+                         + "; ".join(problems))
+    if candidate_method not in campaign["candidate_archs"]:
+        raise ValueError(
+            f"candidate_method {candidate_method!r} is not a "
+            "registered campaign architecture "
+            f"{campaign['candidate_archs']}")
     if not isinstance(candidate_reports, (list, tuple)) \
             or not candidate_reports:
         raise ValueError(
             "official gate requires a non-empty list of complete "
             "candidate scoring reports, one per registered "
             "training seed")
+    if not isinstance(evidence_ledger, (list, tuple)):
+        raise ValueError("official gate requires the campaign "
+                         "evidence ledger entries")
+    if not isinstance(selection_artifacts, (list, tuple)):
+        raise ValueError("official gate requires the independent "
+                         "selection artifacts")
+    approved_hash = campaign_hash(campaign)
+    panel = list(campaign["registered_seeds"])
+    sampling_seed = campaign["sampling_seed"]
+
     problems = _report_problems(baseline_report, "baseline",
                                 "baselines")
     problems += _identity_problems(
         (baseline_report or {}).get("identity"), "baseline")
+    if isinstance(baseline_report, dict):
+        if report_digest(baseline_report) \
+                != campaign["baseline_report_digest"]:
+            problems.append(
+                "baseline report is not the exact approved "
+                "baseline in the campaign manifest")
+        base_identity = baseline_report.get("identity") or {}
+        base_train = baseline_report.get("train_identity") or {}
+        try:
+            if array_fingerprint(base_identity) \
+                    != campaign["val_array_fingerprint"]:
+                problems.append(
+                    "baseline validation fingerprint does not "
+                    "match the approved campaign")
+            if array_fingerprint(base_train) \
+                    != campaign["train_array_fingerprint"]:
+                problems.append(
+                    "baseline training fingerprint does not "
+                    "match the approved campaign")
+        except (KeyError, TypeError):
+            problems.append("baseline identity cannot be "
+                            "fingerprinted against the campaign")
+
+    ledger_by_digest = {}
+    for entry in evidence_ledger:
+        problems += ledger_entry_problems(entry)
+        if isinstance(entry, dict) \
+                and entry.get("report_digest") in ledger_by_digest:
+            problems.append("evidence ledger contains duplicate "
+                            "report digests")
+        if isinstance(entry, dict):
+            ledger_by_digest[entry.get("report_digest")] = entry
+    selections_by_experiment = {}
+    for selection in selection_artifacts:
+        problems += selection_problems(selection)
+        if isinstance(selection, dict):
+            key = selection.get("experiment_id")
+            if key in selections_by_experiment:
+                problems.append("duplicate selection artifacts "
+                                "for one experiment")
+            selections_by_experiment[key] = selection
+
     seed_entries = []
     identities = []
+    seen = {"experiment_id": {}, "lineage_id": {},
+            "attempt_id": {}, "checkpoint_sha256": {}}
     for report in candidate_reports:
-        problems += _report_problems(report, "candidate", "official")
+        problems += _report_problems(report, "candidate",
+                                     "official")
         problems += _candidate_sidecar_problems(report)
-        sidecar = (report or {}).get("synthetic_sidecar") or {}
-        if sidecar.get("sampling_seed") != registered_sampling_seed:
+        if not isinstance(report, dict):
+            continue
+        sidecar = report.get("synthetic_sidecar") or {}
+        identity = report.get("identity")
+        identities.append(identity)
+        problems += _identity_problems(identity, "candidate")
+        if report.get("campaign_hash") != approved_hash:
+            problems.append(
+                "candidate report campaign_hash does not match "
+                "the approved campaign manifest")
+        if sidecar.get("campaign_hash") != approved_hash:
+            problems.append(
+                "candidate sidecar campaign_hash does not match "
+                "the approved campaign manifest")
+        if sidecar.get("sampling_seed") != sampling_seed \
+                or not is_genuine_int(sidecar.get("sampling_seed")):
             problems.append(
                 f"candidate sampling_seed "
                 f"{sidecar.get('sampling_seed')!r} is not the "
-                f"registered sampling seed "
-                f"{registered_sampling_seed!r}; sampling seeds "
-                "cannot be selected after results arrive")
+                f"campaign sampling seed {sampling_seed!r}")
         if sidecar.get("arch") != candidate_method:
             problems.append(
-                f"candidate arch {sidecar.get('arch')!r} does not "
-                f"match candidate_method {candidate_method!r}")
-        identity = (report or {}).get("identity")
-        identities.append(identity)
-        problems += _identity_problems(identity, "candidate")
-        if isinstance(report, dict) \
-                and isinstance(report.get("synthetic_sidecar"), dict):
-            sidecar = report["synthetic_sidecar"]
-            results = report.get("results") or {}
-            seed_entries.append({
-                "seed": sidecar.get("training_seed"),
-                "scores": {symbol: (results.get(symbol) or {}).get(
-                    "synthetic") for symbol in REQUIRED_SYMBOLS},
-            })
+                f"candidate arch {sidecar.get('arch')!r} does "
+                f"not match candidate_method {candidate_method!r}")
+        seed = sidecar.get("training_seed")
+        registered = registered_experiment(
+            campaign, candidate_method, seed) \
+            if is_genuine_int(seed) else None
+        if registered is None:
+            problems.append(
+                f"candidate training seed {seed!r} has no "
+                "registered campaign experiment for "
+                f"{candidate_method!r}")
+        elif sidecar.get("config_hash") \
+                != registered["config_hash"]:
+            problems.append(
+                "candidate config_hash does not match the "
+                "registered campaign configuration for seed "
+                f"{seed} (selection population, budget, "
+                "schedule, and model overrides are frozen)")
+        for field in seen:
+            value = sidecar.get(field)
+            if value in seen[field]:
+                problems.append(
+                    f"repeated {field} {value!r} across "
+                    f"training seeds {seen[field][value]!r} and "
+                    f"{seed!r}; the same run cannot count as "
+                    "multiple independent seeds")
+            else:
+                seen[field][value] = seed
+        try:
+            if array_fingerprint(identity or {}) \
+                    != campaign["val_array_fingerprint"]:
+                problems.append(
+                    "candidate validation fingerprint does not "
+                    "match the approved campaign")
+            if array_fingerprint(report.get("train_identity")
+                                 or {}) \
+                    != campaign["train_array_fingerprint"]:
+                problems.append(
+                    "candidate training fingerprint does not "
+                    "match the approved campaign")
+        except (KeyError, TypeError):
+            problems.append("candidate identity cannot be "
+                            "fingerprinted against the campaign")
+        selection = selections_by_experiment.get(
+            sidecar.get("experiment_id"))
+        if selection is None:
+            problems.append(
+                "no independent selection artifact for candidate "
+                f"experiment {sidecar.get('experiment_id')!r}")
+        elif not _candidate_sidecar_problems(report):
+            problems += _selection_match_problems(report,
+                                                  selection)
+        digest = report_digest(report)
+        entry = ledger_by_digest.get(digest)
+        if entry is None:
+            problems.append(
+                "candidate report digest is absent from the "
+                "campaign evidence ledger; detached or edited "
+                "score reports cannot enter the gate")
+        else:
+            expected_entry = {
+                "campaign_hash": approved_hash,
+                "experiment_id": sidecar.get("experiment_id"),
+                "attempt_id": sidecar.get("attempt_id"),
+                "lineage_id": sidecar.get("lineage_id"),
+                "training_seed": seed,
+                "arch": candidate_method,
+                "checkpoint_sha256":
+                    sidecar.get("checkpoint_sha256"),
+                "selected_step": sidecar.get("checkpoint_step"),
+                "selection_digest":
+                    sidecar.get("selection_digest"),
+                "config_hash": sidecar.get("config_hash"),
+                "sampling_seed": sampling_seed,
+            }
+            for field, value in expected_entry.items():
+                if entry.get(field) != value:
+                    problems.append(
+                        f"evidence ledger {field} does not match "
+                        "the candidate report")
+        results = report.get("results") or {}
+        seed_entries.append({
+            "seed": seed,
+            "scores": {symbol: (results.get(symbol) or {}).get(
+                "synthetic") for symbol in REQUIRED_SYMBOLS},
+        })
     baseline_identity = (baseline_report or {}).get("identity")
     for identity in identities:
         problems += validate_comparison_identity(
@@ -535,8 +907,7 @@ def evaluate_gate(candidate_reports, baseline_report, registered_seeds,
     if problems:
         raise ValueError(
             "official gate rejected: " + "; ".join(problems))
-    candidate_scores = aggregate_seed_results(
-        seed_entries, registered_seeds)
+    candidate_scores = aggregate_seed_results(seed_entries, panel)
     baseline_scores = {
         method: {symbol: baseline_report["results"][symbol][method]
                  for symbol in REQUIRED_SYMBOLS}
@@ -551,18 +922,23 @@ def evaluate_gate(candidate_reports, baseline_report, registered_seeds,
         "official": True,
         "passed": passed,
         "decision": "scale" if passed else "do_not_scale",
-        "registered_seeds": list(registered_seeds),
-        "registered_sampling_seed": registered_sampling_seed,
+        "campaign_hash": approved_hash,
+        "registered_seeds": panel,
+        "registered_sampling_seed": sampling_seed,
         "training_seeds": [e["seed"] for e in seed_entries],
         "candidate_experiment_ids": [
             r["synthetic_sidecar"]["experiment_id"]
             for r in candidate_reports],
+        "candidate_report_digests": [
+            report_digest(r) for r in candidate_reports],
         "identity": {
             "candidate": identities[0],
             "baseline": baseline_identity,
         },
     })
     decision["criteria"] = [_criterion(
-        "comparison_identity", [], "identical complete identity",
-        "no mismatches", True)] + decision["criteria"]
+        "campaign_admission", approved_hash,
+        "approved campaign manifest, selection artifacts, "
+        "evidence ledger", "exact match", True)] + \
+        decision["criteria"]
     return decision

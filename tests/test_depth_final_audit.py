@@ -29,7 +29,7 @@ from flowforge.depth_models import train as train_mod
 from flowforge.depth_models.data import fixture_windows
 from flowforge.depth_models.train import DEFAULTS, export_npz, train
 from tests.test_depth_audit_fixes import (
-    _baseline_report, _baselines, _candidate_report,
+    _baseline_report, _baselines, _candidate_report, _gate_call,
     _epoch_ms, _identity, _manifest, _score,
     _windows, _write_session)
 
@@ -53,19 +53,19 @@ def _good():
 
 def test_gate_rejects_missing_both_identities():
     with pytest.raises(ValueError, match="complete|identity"):
-        evaluate_gate(_good(), _baselines(), [0],
+        _gate_call(_good(), _baselines(), [0],
                       candidate_method="flow", registered_sampling_seed=123)
     report = _candidate_report(_good())
     del report["identity"]
     with pytest.raises(ValueError, match="identity"):
-        evaluate_gate([report], _baseline_report(), [0],
+        _gate_call([report], _baseline_report(), [0],
                       candidate_method="flow", registered_sampling_seed=123)
 
 
 def test_gate_rejects_empty_identities():
     report = _candidate_report(_good(), identity={})
     with pytest.raises(ValueError, match="identity"):
-        evaluate_gate([report], _baseline_report(identity={}), [0],
+        _gate_call([report], _baseline_report(identity={}), [0],
                       candidate_method="flow", registered_sampling_seed=123)
     assert validate_comparison_identity({}, {})
     assert validate_comparison_identity(None, None)
@@ -74,7 +74,7 @@ def test_gate_rejects_empty_identities():
 def test_gate_rejects_single_asset_official_comparison():
     report = _candidate_report({"BTCUSDT": _score(0.018)})
     with pytest.raises(ValueError, match="registered"):
-        evaluate_gate([report], _baseline_report(), [0],
+        _gate_call([report], _baseline_report(), [0],
                       candidate_method="flow", registered_sampling_seed=123)
 
 
@@ -83,7 +83,7 @@ def test_gate_rejects_conditioning_hash_mismatch():
     baseline["conditioning_hash"] = {"BTCUSDT": "other",
                                      "ETHUSDT": "c2"}
     with pytest.raises(ValueError, match="conditioning_hash"):
-        evaluate_gate([_candidate_report(_good())],
+        _gate_call([_candidate_report(_good())],
                       _baseline_report(identity=baseline), [0],
                       candidate_method="flow", registered_sampling_seed=123)
 
@@ -92,7 +92,7 @@ def test_gate_rejects_wrong_protocol_revision():
     candidate = _identity()
     candidate["metric_revision"] = "depth-metrics-v1"
     with pytest.raises(ValueError, match="metric_revision"):
-        evaluate_gate(
+        _gate_call(
             [_candidate_report(_good(), identity=candidate)],
             _baseline_report(), [0], candidate_method="flow", registered_sampling_seed=123)
 
@@ -102,22 +102,24 @@ def test_gate_rejects_exploratory_candidate():
                                identity=_identity("exploratory"))
     report["scoring_mode"] = "exploratory"
     with pytest.raises(ValueError, match="exploratory|official"):
-        evaluate_gate([report], _baseline_report(), [0],
+        _gate_call([report], _baseline_report(), [0],
                       candidate_method="flow", registered_sampling_seed=123)
 
 
 def test_gate_missing_estimable_flag_is_not_true():
     good = _good()
     del good["BTCUSDT"]["estimable"]
-    decision = evaluate_gate(
-        [_candidate_report(good)], _baseline_report(), [0],
-        candidate_method="flow", registered_sampling_seed=123)
-    assert not decision["passed"]
+    # Complete scorer schema: a missing estimable flag is a
+    # malformed report and is rejected, never treated as True.
+    with pytest.raises(ValueError, match="estimable"):
+        _gate_call(
+            [_candidate_report(good)], _baseline_report(), [0],
+            candidate_method="flow", registered_sampling_seed=123)
     # Retrieval itself inestimable also blocks the gate.
     baselines = _baselines()
     baselines["causal_regime_retrieval"]["BTCUSDT"]["estimable"] = False
     good["BTCUSDT"]["estimable"] = True
-    decision = evaluate_gate(
+    decision = _gate_call(
         [_candidate_report(good)],
         _baseline_report(baselines=baselines), [0],
         candidate_method="flow", registered_sampling_seed=123)
@@ -126,17 +128,17 @@ def test_gate_missing_estimable_flag_is_not_true():
     # allowed, missing flag is not.
     baselines = _baselines()
     baselines["persistence"]["BTCUSDT"]["estimable"] = False
-    decision = evaluate_gate(
+    decision = _gate_call(
         [_candidate_report(good)],
         _baseline_report(baselines=baselines), [0],
         candidate_method="flow", registered_sampling_seed=123)
     assert decision["passed"]
     del baselines["persistence"]["BTCUSDT"]["estimable"]
-    decision = evaluate_gate(
-        [_candidate_report(good)],
-        _baseline_report(baselines=baselines), [0],
-        candidate_method="flow", registered_sampling_seed=123)
-    assert not decision["passed"]
+    with pytest.raises(ValueError, match="estimable"):
+        _gate_call(
+            [_candidate_report(good)],
+            _baseline_report(baselines=baselines), [0],
+            candidate_method="flow", registered_sampling_seed=123)
 
 
 def test_gate_rejects_duplicate_seed_results():
@@ -700,6 +702,40 @@ def test_evaluate_unequal_symbol_populations_not_truncated():
 
 # --- P0.1 official scoring binding --------------------------------------
 
+
+def _campaign_ctx(root, manifest_path, cache_dir, cfg, sampling_seed):
+    """Approved-campaign fixture for a tiny registered run."""
+    from flowforge.bench.campaign import (
+        EXPERIMENT_CONFIG_KEYS, experiment_config_hash)
+    from flowforge.bench.cli import run_benchmark
+    from flowforge.bench.preflight import build_campaign_manifest
+    from flowforge.depth_models.models import build_model
+    baseline_path = str(root / "baseline.json")
+    report = run_benchmark(str(root), str(manifest_path),
+                           split="val", cache_dir=str(cache_dir))
+    with open(baseline_path, "w") as fh:
+        fh.write(dumps_strict(report, indent=2) + "\n")
+    model_config = build_model("flow", **TINY).config()
+    config = {k: cfg[k] for k in EXPERIMENT_CONFIG_KEYS}
+    experiment = {
+        "arch": "flow", "training_seed": cfg["seed"],
+        "config": config, "grad_checkpointing": False,
+        "model_config": model_config,
+        "config_hash": experiment_config_hash(
+            "flow", config, model_config)}
+    campaign = build_campaign_manifest(
+        str(manifest_path), str(cache_dir), baseline_path,
+        [cfg["seed"]], sampling_seed=sampling_seed,
+        candidate_archs=("flow",), experiments=[experiment])
+    campaign_path = str(root / "campaign.json")
+    with open(campaign_path, "w") as fh:
+        fh.write(dumps_strict(campaign, indent=2) + "\n")
+    return {"campaign": campaign, "campaign_path": campaign_path,
+            "baseline_path": baseline_path,
+            "baseline_report": report,
+            "ledger_path": str(root / "evidence-ledger.jsonl")}
+
+
 @pytest.fixture(scope="module")
 def official_export(tmp_path_factory):
     from flowforge.bench.cli import run_benchmark
@@ -716,6 +752,9 @@ def official_export(tmp_path_factory):
             cache_path=str(cache_dir / f"{split}-w60-causal.npz"))
     train_split, val_split = load_train_val(
         cache_dir=str(cache_dir), manifest_path=str(manifest_path))
+    cfg = _cfg(max_steps=2)
+    ctx = _campaign_ctx(root, manifest_path, cache_dir, cfg,
+                        sampling_seed=123)
     out = str(root / "run")
     # Tiny constant-book fixture evaluations are inestimable, so
     # no best.pt would exist. Stub evaluation to an eligible
@@ -724,23 +763,27 @@ def official_export(tmp_path_factory):
     with pytest.MonkeyPatch.context() as mp:
         mp.setattr(train_mod, "evaluate",
                    lambda *a, **k: (0.05, _fake_scores(0.05)))
-        train(_cfg(max_steps=2), train_split, val_split, out,
-              model_overrides=TINY)
+        train(cfg, train_split, val_split, out,
+              model_overrides=TINY, campaign=ctx["campaign"])
     gen_path = str(root / "gen.npz")
     export_npz(os.path.join(out, "best.pt"), gen_path, seed=123,
                cache_dir=str(cache_dir),
-               manifest_path=str(manifest_path))
+               manifest_path=str(manifest_path),
+               campaign=ctx["campaign"])
     return {"root": root, "manifest": manifest,
             "manifest_path": str(manifest_path),
             "cache_dir": str(cache_dir), "out": out,
-            "gen_path": gen_path, "run_benchmark": run_benchmark}
+            "gen_path": gen_path, "run_benchmark": run_benchmark,
+            **ctx}
 
 
 def _score_official(ctx, gen_path=None):
     return ctx["run_benchmark"](
         str(ctx["root"]), ctx["manifest_path"], split="val",
         cache_dir=ctx["cache_dir"],
-        synthetic_npz=gen_path or ctx["gen_path"], official=True)
+        synthetic_npz=gen_path or ctx["gen_path"], official=True,
+        campaign_manifest_path=ctx["campaign_path"],
+        evidence_ledger_path=ctx["ledger_path"])
 
 
 def _copy_export(ctx, tmp_path, mutate_arrays=None, mutate_sidecar=None):
@@ -755,6 +798,10 @@ def _copy_export(ctx, tmp_path, mutate_arrays=None, mutate_sidecar=None):
         mutate_sidecar(sidecar)
     with open(gen_path + ".manifest.json", "w") as fh:
         json.dump(sidecar, fh)
+    selection = json.loads(
+        open(ctx["gen_path"] + ".selection.json").read())
+    with open(gen_path + ".selection.json", "w") as fh:
+        json.dump(selection, fh)
     return gen_path
 
 

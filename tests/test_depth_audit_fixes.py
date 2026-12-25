@@ -528,19 +528,25 @@ def _score(composite, conditional=0.02, temporal=0.02):
     return {"composite": composite, "marginal": composite,
             "temporal": temporal, "conditional": conditional,
             "validity": 0.0, "estimable": True,
-            "metric_revision": "depth-metrics-v2"}
+            "metric_revision": "depth-metrics-v2",
+            "n_real_windows": 1380, "n_gen_windows": 1380}
 
 
-def _identity(mode="official"):
-    return {"manifest_sha256": "a" * 64, "split": "val",
+def _identity(mode="official", split="val"):
+    tag = "1" if split == "val" else "2"
+    return {"manifest_sha256": "a" * 64, "split": split,
             "metric_revision": "depth-metrics-v2",
             "extraction_revision": "depth-extract-v3",
             "symbols": ["BTCUSDT", "ETHUSDT"],
             "scoring_mode": mode,
-            "ordered_window_ids_hash": {"BTCUSDT": "x",
-                                        "ETHUSDT": "y"},
-            "conditioning_hash": {"BTCUSDT": "c1", "ETHUSDT": "c2"},
-            "target_array_hash": {"BTCUSDT": "t1", "ETHUSDT": "t2"}}
+            "ordered_window_ids_hash": {"BTCUSDT": tag * 64,
+                                        "ETHUSDT": "3" * 64},
+            "conditioning_hash": {"BTCUSDT": "4" * 64,
+                                  "ETHUSDT": "5" * 64},
+            "target_array_hash": {"BTCUSDT": "6" * 64,
+                                  "ETHUSDT": "7" * 64},
+            "windows_per_symbol": {"BTCUSDT": 1380,
+                                   "ETHUSDT": 1380}}
 
 
 def _baselines():
@@ -553,9 +559,21 @@ def _baselines():
 
 
 def _candidate_report(scores, seed=0, identity=None, **sidecar_over):
+    """Complete scorer-schema candidate report fixture.
+
+    Distinct experiment/lineage/attempt/checkpoint per training
+    seed by default; campaign_hash and selection_digest are
+    stamped by _stamp_evidence once a campaign exists.
+    """
+    from flowforge.bench.campaign import default_experiment
     identity = identity if identity is not None else _identity()
+    arch = sidecar_over.get("arch", "flow")
+    config_hash = default_experiment(arch, seed)["config_hash"] \
+        if isinstance(seed, int) and not isinstance(seed, bool) \
+        else "8" * 64
     sidecar = {
-        "schema": "flowforge-depth-generated-v3",
+        "schema": "flowforge-depth-generated-v4",
+        "condition_source": "val",
         "input_mode": "official", "export_input_mode": "official",
         "training_manifest_sha256": identity.get("manifest_sha256"),
         "manifest_sha256": identity.get("manifest_sha256"),
@@ -565,13 +583,36 @@ def _candidate_report(scores, seed=0, identity=None, **sidecar_over):
         "symbols": ["BTCUSDT", "ETHUSDT"],
         "ordered_window_ids_hash": identity.get("ordered_window_ids_hash"),
         "conditioning_hash": identity.get("conditioning_hash"),
-        "experiment_id": "exp", "lineage_id": "lin",
-        "checkpoint_sha256": "b" * 64, "arch": "flow"}
+        "experiment_id": f"exp-{seed}",
+        "attempt_id": f"attempt-{seed}",
+        "lineage_id": f"lin-{seed}",
+        "checkpoint_sha256": f"{seed + 1:064x}"
+        if isinstance(seed, int) and not isinstance(seed, bool)
+        else "b" * 64,
+        "checkpoint_step": 8000,
+        "generator_config_hash": "9" * 64,
+        "config_hash": config_hash,
+        "campaign_hash": "0" * 64,
+        "selection_digest": "0" * 64,
+        "data_fingerprint": {"train": "b" * 64, "val": "c" * 64,
+                             "normalizer": "d" * 64},
+        "gen_steps": 20,
+        "number_of_windows": {"BTCUSDT": 1380, "ETHUSDT": 1380},
+        "array_digests": {"BTCUSDT": "e" * 64, "ETHUSDT": "f" * 64},
+        "projection_report": {"BTCUSDT": {}, "ETHUSDT": {}},
+        "metric_revision": "depth-metrics-v2",
+        "extraction_revision": "depth-extract-v3",
+        "arch": arch}
     sidecar.update(sidecar_over)
-    return {"scoring_mode": "official", "split": "val", "seed": 123,
+    return {"benchmark": "flowforge-depth-v1",
+            "scoring_mode": "official", "split": "val",
+            "seed": sidecar.get("sampling_seed"),
             "metric_revision": "depth-metrics-v2",
             "extraction_revision": "depth-extract-v3",
-            "identity": identity, "synthetic_sidecar": sidecar,
+            "identity": identity,
+            "train_identity": _identity("official", split="train"),
+            "campaign_hash": "0" * 64,
+            "synthetic_sidecar": sidecar,
             "results": {symbol: {"synthetic": score}
                         for symbol, score in scores.items()}}
 
@@ -579,25 +620,141 @@ def _candidate_report(scores, seed=0, identity=None, **sidecar_over):
 def _baseline_report(baselines=None, identity=None):
     baselines = baselines if baselines is not None else _baselines()
     identity = identity if identity is not None else _identity("baselines")
-    return {"scoring_mode": "baselines", "split": "val", "seed": 0,
+    return {"benchmark": "flowforge-depth-v1",
+            "scoring_mode": "baselines", "split": "val", "seed": 0,
             "metric_revision": "depth-metrics-v2",
             "extraction_revision": "depth-extract-v3",
             "identity": identity,
+            "train_identity": _identity("baselines", split="train"),
+            "campaign_hash": None,
+            "synthetic_sidecar": None,
             "results": {symbol: {method: baselines[method][symbol]
                                  for method in baselines}
                         for symbol in ("BTCUSDT", "ETHUSDT")}}
 
 
+def _stamp_evidence(reports, baseline, seeds, sampling_seed=123,
+                    arch="flow"):
+    """Build campaign, selections, ledger matching the reports.
+
+    Mutates reports in place to stamp campaign_hash and
+    selection_digest, exactly as training, export, and scoring
+    would. Attack tests stamp first, then mutate one artifact.
+    """
+    from flowforge.bench.campaign import (
+        CAMPAIGN_SCHEMA, LEDGER_SCHEMA, SELECTION_SCHEMA,
+        array_fingerprint, campaign_hash, default_experiment,
+        protocol_hash, report_digest, selection_digest)
+    reports = reports if isinstance(reports, list) else [reports]
+    first = reports[0] if reports and isinstance(reports[0], dict) \
+        else {}
+    identity = first.get("identity") or _identity()
+    train_identity = first.get("train_identity") \
+        or _identity("official", split="train")
+
+    def fingerprint(ident):
+        try:
+            return array_fingerprint(ident)
+        except (KeyError, TypeError):
+            return "0" * 64
+
+    campaign = {
+        "schema": CAMPAIGN_SCHEMA,
+        "protocol_hash": protocol_hash(),
+        "split_manifest_sha256": identity.get(
+            "manifest_sha256") or "a" * 64,
+        "train_array_fingerprint": fingerprint(train_identity),
+        "val_array_fingerprint": fingerprint(identity),
+        "baseline_report_sha256": "1" * 64,
+        "baseline_report_digest": report_digest(baseline)
+        if isinstance(baseline, dict) else "0" * 64,
+        "registered_seeds": list(seeds),
+        "sampling_seed": sampling_seed,
+        "candidate_archs": [arch],
+        "experiments": [default_experiment(arch, seed)
+                        for seed in seeds],
+    }
+    approved = campaign_hash(campaign)
+    selections, ledger = [], []
+    for report in reports:
+        if not isinstance(report, dict):
+            continue
+        sidecar = report.get("synthetic_sidecar") or {}
+        if "campaign_hash" in report:
+            report["campaign_hash"] = approved
+        if "campaign_hash" in sidecar:
+            sidecar["campaign_hash"] = approved
+        selection = {
+            "schema": SELECTION_SCHEMA,
+            "experiment_id": sidecar.get("experiment_id"),
+            "attempt_id": sidecar.get("attempt_id"),
+            "lineage_id": sidecar.get("lineage_id"),
+            "training_seed": sidecar.get("training_seed"),
+            "arch": sidecar.get("arch"),
+            "input_mode": sidecar.get("input_mode"),
+            "training_manifest_sha256":
+                sidecar.get("training_manifest_sha256"),
+            "data_fingerprint": sidecar.get("data_fingerprint"),
+            "config_hash": sidecar.get("config_hash"),
+            "campaign_hash": approved,
+            "selected_step": sidecar.get("checkpoint_step"),
+            "selected_checkpoint_sha256":
+                sidecar.get("checkpoint_sha256"),
+            "checkpoint_role": sidecar.get("checkpoint_role"),
+        }
+        if "selection_digest" in sidecar:
+            sidecar["selection_digest"] = \
+                selection_digest(selection)
+        selections.append(selection)
+        ledger.append({
+            "schema": LEDGER_SCHEMA,
+            "campaign_hash": approved,
+            "report_digest": report_digest(report),
+            "experiment_id": sidecar.get("experiment_id"),
+            "attempt_id": sidecar.get("attempt_id"),
+            "lineage_id": sidecar.get("lineage_id"),
+            "training_seed": sidecar.get("training_seed"),
+            "arch": sidecar.get("arch"),
+            "checkpoint_sha256": sidecar.get("checkpoint_sha256"),
+            "selected_step": sidecar.get("checkpoint_step"),
+            "selection_digest": sidecar.get("selection_digest"),
+            "config_hash": sidecar.get("config_hash"),
+            "sampling_seed": sampling_seed,
+        })
+    return campaign, ledger, selections
+
+
+def _gate_call(reports, baseline, seeds, candidate_method="flow",
+               registered_sampling_seed=123):
+    """Gate through a stamped campaign matching the fixtures.
+
+    Test convenience only: production evaluate_gate derives the
+    panel and sampling seed from the campaign manifest and has
+    no such caller arguments.
+    """
+    import copy
+    reports = copy.deepcopy(reports)
+    baseline = copy.deepcopy(baseline)
+    campaign, ledger, selections = _stamp_evidence(
+        reports, baseline, seeds,
+        sampling_seed=registered_sampling_seed,
+        arch=candidate_method if candidate_method in
+        ("flow", "transformer") else "flow")
+    return evaluate_gate(reports, baseline, campaign, ledger,
+                         selections,
+                         candidate_method=candidate_method)
+
+
 def test_gate_pass_and_fail_paths():
     good = {"BTCUSDT": _score(0.018), "ETHUSDT": _score(0.06)}
-    decision = evaluate_gate(
+    decision = _gate_call(
         [_candidate_report(good)], _baseline_report(), [0],
         candidate_method="flow", registered_sampling_seed=123)
     assert decision["passed"] and decision["decision"] == "scale"
     assert decision["official"] is True
     # 0.0195 beats retrieval but not by 5 percent on BTC.
     weak = {"BTCUSDT": _score(0.0195), "ETHUSDT": _score(0.06)}
-    decision = evaluate_gate(
+    decision = _gate_call(
         [_candidate_report(weak)], _baseline_report(), [0],
         candidate_method="flow", registered_sampling_seed=123)
     assert not decision["passed"]
@@ -609,13 +766,13 @@ def test_gate_pass_and_fail_paths():
 def test_gate_rejects_oracle_and_diagnostics():
     good = {"BTCUSDT": _score(0.018), "ETHUSDT": _score(0.06)}
     with pytest.raises(ValueError, match="diagnostic"):
-        evaluate_gate([_candidate_report(good)], _baseline_report(),
+        _gate_call([_candidate_report(good)], _baseline_report(),
                       [0],
                       candidate_method="oracle_regime_chunk_copy",
                       registered_sampling_seed=123)
     # Detached score dicts are not an official input at all.
     with pytest.raises(ValueError, match="complete"):
-        evaluate_gate(good, _baselines(), [0],
+        _gate_call(good, _baselines(), [0],
                       candidate_method="flow", registered_sampling_seed=123)
 
 
@@ -838,8 +995,9 @@ def test_official_scoring_requires_paired_sidecar(tmp_path):
     manifest_path.write_text(json.dumps(manifest))
     gen_path = str(tmp_path / "gen.npz")
     np.savez_compressed(gen_path, BTCUSDT=np.zeros((2, 60, 12)))
-    # No sidecar: official scoring refuses, exploratory labels itself.
-    with pytest.raises(ValueError, match="sidecar"):
+    # No campaign admission: official scoring refuses before
+    # any sidecar is trusted; exploratory labels itself.
+    with pytest.raises(ValueError, match="campaign manifest"):
         run_benchmark(str(tmp_path), str(manifest_path), split="val",
                       synthetic_npz=gen_path, official=True)
     report = run_benchmark(str(tmp_path), str(manifest_path),
@@ -854,6 +1012,6 @@ def test_official_scoring_requires_paired_sidecar(tmp_path):
                    report["identity"]["conditioning_hash"]}
     with open(gen_path + ".manifest.json", "w") as fh:
         json.dump(sidecar, fh)
-    with pytest.raises(ValueError, match="missing required field"):
+    with pytest.raises(ValueError, match="campaign manifest"):
         run_benchmark(str(tmp_path), str(manifest_path), split="val",
                       synthetic_npz=gen_path, official=True)

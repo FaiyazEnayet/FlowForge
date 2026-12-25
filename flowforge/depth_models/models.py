@@ -193,12 +193,20 @@ class TransformerGenerator(nn.Module):
 def build_model(arch, grad_checkpointing=False, **overrides):
     if arch == "flow":
         cfg = {"channels": 256, "blocks": 8, "cond_dim": 128}
-        cfg.update({k: v for k, v in overrides.items() if k in cfg})
+        unknown = sorted(set(overrides) - set(cfg))
+        if unknown:
+            raise ValueError(
+                f"unknown flow model overrides {unknown}")
+        cfg.update(overrides)
         return FlowMatchingGenerator(
             grad_checkpointing=grad_checkpointing, **cfg)
     if arch == "transformer":
         cfg = {"d_model": 256, "layers": 6, "heads": 8, "cond_dim": 128}
-        cfg.update({k: v for k, v in overrides.items() if k in cfg})
+        unknown = sorted(set(overrides) - set(cfg))
+        if unknown:
+            raise ValueError(
+                f"unknown transformer model overrides {unknown}")
+        cfg.update(overrides)
         return TransformerGenerator(
             grad_checkpointing=grad_checkpointing, **cfg)
     raise ValueError(f"unknown arch {arch!r}; use flow or transformer")

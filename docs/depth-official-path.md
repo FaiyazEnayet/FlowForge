@@ -1,78 +1,133 @@
 # Depth official path: entrypoints, invariants, attack tests
 
-One strict official path produces an official depth result:
-frozen campaign manifest, preflight, manifest-backed training,
-registered selected best.pt, paired export with sidecar v3,
-official scoring report, gate over complete reports. Every other
-route is exploratory, diagnostic, or fixture, and its output is
-structurally ineligible: ancestry is recorded at creation time in
-checkpoint, experiment identity, and sidecar, and the scorer and
-gate reject it by construction. There is no caller-flippable flag
-that upgrades an exploratory artifact.
+One authoritative admission path produces an official depth
+result. The approved campaign manifest
+(`flowforge-depth-campaign-v2`, bench/campaign.py) is the single
+source from which preflight, training, export, scoring, and the
+gate derive the seed panel, sampling seed, candidate
+architectures, allowed experiment configurations, baseline
+identity, and data fingerprints. Caller-supplied duplicates of
+those facts were deleted from the official APIs, not validated
+beside the manifest: `evaluate_gate` has no panel or
+sampling-seed argument, official scoring has no identity
+arguments, and training under a campaign freezes the exact
+configuration including the checkpoint-selection population.
+
+Evidence chain, each link independent of the artifact it checks:
+
+1. Campaign manifest, approved and frozen before training:
+   protocol hash (gate threshold and comparison rules inside),
+   split manifest SHA-256, train/validation array fingerprints,
+   approved baseline report file SHA-256 and canonical digest,
+   seed panel, sampling seed, one allowed configuration per
+   (architecture, training seed).
+2. Selection artifact (`selection.json`), written by training
+   from the completed summary plus terminal registry event:
+   experiment and attempt, seed, architecture, manifest, data
+   fingerprints, configuration and campaign hashes, selected
+   step and checkpoint SHA-256, input mode.
+3. Export sidecar (schema `flowforge-depth-generated-v4`) plus a
+   copy of the selection artifact beside the generated npz.
+4. Official scoring report, produced only after campaign
+   admission of both caches and cross-check of sidecar against
+   selection artifact; the scorer appends the report digest to
+   the campaign evidence ledger before returning the report.
+5. Gate decision over complete reports, selection artifacts,
+   and ledger entries, deriving panel, sampling seed, configs,
+   baseline identity, and fingerprints from the campaign.
+   Campaign hash is recorded in registry, summary, selection,
+   sidecar, report, ledger, and gate decision.
+
+Extraction and metrics are frozen as of the fourth audit:
+depth-extract-v3, depth-metrics-v2, populations train 5,208 and
+validation 1,380 windows per symbol, causal retrieval k=1
+validation composites BTC 0.0232 and ETH 0.0705, test untouched.
 
 ## Entrypoint inventory
 
 | Entrypoint | Official result reachable? | Guard |
 |---|---|---|
-| `python -m flowforge.bench` (baselines) | Baseline report only | Identity carries manifest, split, revisions, symbols, window, conditioning, and target hashes for val and train; gate requires mode baselines |
-| `python -m flowforge.bench --synthetic-npz --official` | Official candidate report | Sidecar v3 required complete; digests recomputed; input mode and export mode official; checkpoint role best; training manifest matches; fixture and tiled rejected |
+| `python -m flowforge.bench` (baselines) | Baseline report only | Identity binds manifest, split, revisions, symbols, window counts, conditioning and target hashes for val and train; gate requires mode baselines and the exact approved baseline digest |
+| `python -m flowforge.bench --synthetic-npz --official --campaign-manifest --evidence-ledger` | Official candidate report | Campaign admission of protocol, manifest, and both cache fingerprints; complete sidecar v4 with exact schema; selection artifact beside export cross-checked; config hash, sampling seed, and campaign hash from the manifest; report digest appended to ledger |
 | `python -m flowforge.bench --synthetic-npz` (no flag) | No, labeled exploratory | Gate rejects exploratory candidate reports |
-| `python -m flowforge.bench --split test` | Confirmation only | Frozen authorization artifact checked before any test recording or cache loads |
-| `python -m flowforge.bench preflight` | No result, admission check | Frozen campaign manifest required: protocol hash, split manifest SHA-256, train and val array fingerprints, baseline report SHA-256, registered seed panel |
+| `python -m flowforge.bench --split test` | Confirmation only | Frozen authorization artifact checked before any test recording or cache loads; official candidate scoring is validation-only |
+| `python -m flowforge.bench preflight` | No result, admission check | Frozen campaign v2 required: protocol hash including gate threshold, split manifest, array fingerprints, baseline file hash and digest, panel, sampling seed, frozen experiment configurations |
 | `python -m flowforge.bench preflight --write-campaign-manifest` | Candidate anchor only | Generation approves nothing; the file becomes an anchor only once approved and recorded |
-| `python -m flowforge.depth_models train --manifest` | Official training | Ancestry input_mode official plus manifest SHA-256 in lineage, checkpoint, summary, registry |
-| `python -m flowforge.depth_models train --exploratory` | No | Ancestry exploratory is immutable; later export against manifest data stays ineligible |
+| `python -m flowforge.depth_models train --manifest --campaign-manifest` | Official training | Campaign admission: official ancestry, manifest, cache fingerprints, registered configuration exact; campaign and config hashes in registry, summary, checkpoint, selection |
+| `python -m flowforge.depth_models train --manifest` (no campaign) | No official result | Ancestry is manifest-backed but campaign hash is absent; official scoring and gate reject |
+| `python -m flowforge.depth_models train --exploratory` | No | Ancestry exploratory is immutable; combining `--exploratory` with `--manifest` is rejected in training and export, cache- and recording-backed |
 | `python -m flowforge.depth_models smoke` / fixture | No | Fixture ancestry; sidecar fixture flag; official scoring rejects |
-| `python -m flowforge.depth_models generate` | Export only | Fingerprints verified; best.pt summary hash verified for role best; sidecar records role, ancestry, training seed, sampling seed, arch |
-| `evaluate_gate(candidate_reports, baseline_report, registered_seeds, registered_sampling_seed, candidate_method)` | Official decision | Complete reports only; internal aggregation; panel, sampling seed, arch, ancestry, role, revisions, identities enforced |
-| `evaluate_gate_numerical(...)` | No | Output labeled numerical only, official false, no passed field, decision numerical_only_not_official_approval |
-| `aggregate_seed_results(entries, registered_seeds)` | Aggregation only | Panel is a required argument; duplicates rejected unconditionally; symbols and row revisions enforced |
-| `score_windows`, baseline constructors, oracle diagnostics | Numbers only | No identity, no gate admission; oracle and diagnostic method names rejected by gate |
-| `load_split_windows` manifest-free | No | Exploratory loading only, same structural validation, split dates verified from session names |
-| `train(..., model_overrides=...)` | Test fixture route | Overrides enter model config and experiment identity; official campaign config is the registered default set |
+| `python -m flowforge.depth_models generate --campaign-manifest` | Export only | Fingerprints verified; best.pt summary and selection artifact verified; sampling seed and config from campaign; sidecar v4 plus selection copy beside npz; stale selection removed for non-best exports |
+| `train(...)` direct call with hand-assembled split dicts | No | Official/exploratory entries must carry loader provenance for their split position; reversed train/val pairs and fabricated official dicts are rejected |
+| `train(..., model_overrides=...)` | Only if registered | Overrides enter model config and config hash; unknown override keys are rejected; a campaign admits only its frozen configuration |
+| `evaluate_gate(candidate_reports, baseline_report, campaign, evidence_ledger, selection_artifacts, candidate_method)` | Official decision | Complete scorer-schema reports; distinct experiment/lineage/attempt/checkpoint per seed; selection and ledger cross-checks; panel, sampling seed, configs, baseline, fingerprints derived from campaign |
+| `evaluate_gate_numerical(...)` | No | Output labeled numerical only, official false, no passed field |
+| `aggregate_seed_results(entries, registered_seeds)` | Aggregation only | Panel required; genuine integer seeds; duplicates rejected |
+| `score_windows`, baseline constructors, oracle diagnostics | Numbers only | No identity, no gate admission; diagnostic names rejected by gate |
+| `load_split_windows` manifest-free | No | Exploratory loading only, structural validation, split dates verified |
 
-Removed optional surface in this revision: the gate identity
-keyword arguments (detached scores and identities), the optional
-registered seed panel default, the optional preflight manifest
-hash and baseline anchors, the self-referential protocol hash
-constant, and the numerical helper scale decision. Optional
-parameters that remain either cannot produce an official result
-(subset caps change identity hashes and fail frozen fingerprints)
-or are recorded in identity (seed, budget, evaluation schedule).
+Removed surface in this revision: gate panel and sampling-seed
+arguments, campaign v1 schema, sidecar v3 schema, optional
+official-scoring admission, silent unknown config/model-override
+keys, and boolean/float seed acceptance. Strict JSON parsing
+rejects duplicate keys, NaN/Infinity tokens, and overflow
+floats; campaign, selection, ledger, sidecar, identity, and
+report schemas reject unknown fields.
 
 ## Invariants
 
 | Invariant | Enforced in | Attack test |
 |---|---|---|
-| No sample before snapshot synchronization; duplicate-only groups emit nothing and cannot maintain continuity | bench/data.py pending_sync | test_stale_groups_before_sync_emit_no_samples, test_stale_groups_after_recovery_snapshot_emit_no_samples, test_duplicate_only_groups_cannot_maintain_continuity, test_first_accepted_update_must_bridge_snapshot |
-| One UTC eligibility predicate for extraction and cache loading | bench/data.py utc_window_eligible | test_cache_utc_predicate_matches_extraction |
-| Cache identity exact, digests complete, no self-declared verification set | bench/data.py validate_cache_blob | cache tests in test_depth_final_audit.py |
-| Gate consumes complete verified reports, aggregates internally | bench/gate.py evaluate_gate | test_gate_rejects_detached_scores_and_identity, test_gate_rejects_duplicate_seed_reports |
-| Registered training seed panel exact, duplicates rejected | bench/gate.py aggregate_seed_results | test_aggregate_requires_registered_panel_argument |
-| Symbols explicit in both identities; baseline mode baselines only | bench/gate.py _identity_problems, _report_problems | test_gate_rejects_identity_missing_symbols, test_gate_rejects_baseline_mode_official |
-| Score row metric revision matches enclosing report | bench/gate.py _score_row_problems | test_gate_rejects_stale_score_row_revision |
-| Training seed separate from sampling seed; registered sampling seed enforced | depth_models/train.py sidecar, bench/gate.py | test_exploratory_training_cannot_acquire_official_status, test_last_checkpoint_cannot_substitute_for_registered_best |
-| Exploratory ancestry immutable and ineligible | depth_models/data.py split_ancestry, train.py lineage and checkpoint, bench/cli.py sidecar validation | test_exploratory_training_cannot_acquire_official_status, test_gate_rejects_exploratory_ancestry_and_last_checkpoint |
-| Only registered selected best.pt enters official comparison | train.py export summary hash check, cli.py role check, gate.py role check | test_last_checkpoint_cannot_substitute_for_registered_best, test_no_eligible_best_means_no_official_export |
-| Eligibility requires exactly the registered symbol set, estimable, finite | train.py evaluation_eligible | test_evaluation_eligible_requires_registered_symbol_set, test_empty_evaluation_never_updates_best |
-| Preflight anchors frozen externally, protocol and targets bound | bench/preflight.py campaign manifest | test_preflight_rejects_edited_protocol_constants, test_preflight_rejects_empty_baseline_score_bodies, test_preflight_rejects_changed_targets_same_ids |
-| Numerical helper cannot issue approval | bench/gate.py evaluate_gate_numerical | test_numerical_helper_cannot_issue_official_approval |
-| Early-stopping resume parity under same policy | train.py resume state | test_early_stopping_resume_parity_same_policy |
-| Resume extension carries registered best or refuses | train.py inherited best copy | test_resume_extension_carries_registered_best |
+| No sample before snapshot synchronization | bench/data.py pending_sync | test_stale_groups_before_sync_emit_no_samples and related |
+| One UTC eligibility predicate | bench/data.py utc_window_eligible | test_cache_utc_predicate_matches_extraction |
+| Same run cannot count as multiple seeds | bench/gate.py repeated experiment/lineage/attempt/checkpoint | test_gate_rejects_same_experiment_under_two_seed_labels |
+| Genuine integer seeds only | bench/campaign.py is_genuine_int, gate, train, export, scorer | test_gate_rejects_non_integer_sampling_seed, test_gate_rejects_non_integer_training_seed, test_aggregate_rejects_bool_seed |
+| Complete scorer schema at gate | bench/gate.py shared SIDECAR_REQUIRED_FIELDS | test_gate_rejects_minimal_candidate_schema |
+| Exact approved baseline incl. training identity | campaign baseline digest and fingerprints | test_gate_rejects_baseline_without_training_identity |
+| Panel and sampling seed from campaign only | evaluate_gate signature, campaign admission | test_gate_campaign_panel_cannot_be_shrunk_by_caller |
+| Gate threshold inside frozen protocol | bench/campaign.py registered_protocol | test_preflight_rejects_edited_protocol_constants |
+| Scorer bound to preflight admission | bench/cli.py campaign admission | test_scorer_rejects_cache_failing_preflight |
+| Post-export sidecar edit cannot upgrade role | selection artifact cross-check in scorer and gate | test_post_export_sidecar_role_edit_rejected |
+| Edited report absent from ledger rejected | evidence ledger digest in gate | test_gate_rejects_edited_report_absent_from_ledger |
+| Exploratory plus manifest never official | depth_models/data.py load_train_val | test_exploratory_plus_manifest_rejected_everywhere |
+| Selection population and config frozen per experiment | campaign experiment config_hash | test_gate_rejects_subset_selected_config, test_campaign_training_rejects_subset_selection |
+| Reversed/fabricated split ancestry rejected | depth_models/data.py split_ancestry provenance | test_split_ancestry_rejects_reversed_and_fabricated |
+| Inherited best keeps original experiment identity | train.py resume verification incl. already-present best.pt | test_resume_extension_inherited_best_identity |
+| Early-stopping resume parity, same configuration | train.py resume state | test_early_stopping_resume_parity_same_config |
+| Unknown fields and duplicate JSON keys rejected | strict_json, exact schemas | test_strict_json_rejects_duplicate_keys_and_overflow, test_gate_rejects_unknown_fields_everywhere |
+| Replay and duplicate evidence rejected | gate duplicate digest/experiment checks | test_gate_rejects_replayed_report_and_ledger |
+| Config type confusion rejected | campaign experiment validation | test_campaign_config_type_confusion_rejected |
+| Eligibility requires exactly both assets | train.py evaluation_eligible | test_evaluation_eligible_requires_registered_symbol_set |
 | Test split authorization before any test load | bench/cli.py run_benchmark | test_test_split_requires_confirmation_authorization |
 
 ## Honest limits
 
-- Gate admission is only as strong as the frozen campaign
-  manifest approval step; code cannot approve its own anchor.
-- A gate decision binds the reports it consumed. It does not
-  prove no other unregistered runs exist; the registry and
-  campaign record carry that burden.
-- CUDA interrupted-resume with AMP is unverified on the RTX 3070;
-  interrupted GPU attempts are discarded, preserved in the
-  registry, and restarted from the registered seed.
-- Snapshot availability rests on journal position plus update-ID
-  synchronization because the recorder writes no snapshot as-of
-  time.
-- Preflight cannot establish historical non-access to the test
-  split.
+- Campaign approval is a human step. Code verifies agreement
+  with the approved manifest and records its hash everywhere;
+  it cannot approve its own anchor, and a gate call supplied
+  with a different self-consistent campaign is a different
+  campaign, visible in the recorded campaign hash.
+- The ledger and selection artifacts are independent of the
+  sidecar and report they check, so single-artifact edits,
+  relabels, and detached score edits fail. Wholesale
+  fabrication of campaign, selection, ledger, and reports
+  together is not detectable by code; preserving the approved
+  campaign hash and ledger in the campaign record carries that
+  burden. The gate also cannot prove no unregistered runs
+  exist.
+- Filesystem paths are trusted operationally: symlink targets
+  for campaign, ledger, cache, and checkpoint directories are
+  the operator's responsibility. Checkpoint summary and
+  selection binding resolves the real checkpoint path and
+  verifies file hashes.
+- CUDA interrupted-resume with AMP is unverified on the RTX
+  3070; interrupted GPU attempts are discarded, preserved in
+  the registry, and restarted from the registered seed. A
+  budget extension changes the configuration hash and needs a
+  campaign that registers the extended configuration.
+- Snapshot availability rests on journal position plus
+  update-ID synchronization because the recorder writes no
+  snapshot as-of time.
+- Preflight and scoring cannot establish historical
+  non-access to the test split.
+- One validation day and one regime week bound every claim.
