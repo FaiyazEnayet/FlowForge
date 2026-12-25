@@ -1,0 +1,23 @@
+cff-version: 1.2.0
+message: "If you use FlowForge in your research, please cite it using the metadata below."
+title: FlowForge
+abstract: >-
+  FlowForge generates short market-state sequences from recorded BTCUSDT
+  data and tests how closely a model can reproduce observed market
+  behavior, with distributional and temporal checks that go well beyond a
+  plausible price trace.
+type: software
+authors:
+  - given-names: Faiyaz
+    family-names: Hossain
+    alias: FaiyazEnayet
+repository-code: "https://github.com/FaiyazEnayet/FlowForge"
+license: Apache-2.0
+version: 1.5.0
+date-released: 2026-11-20
+keywords:
+  - diffusion models
+  - limit order book
+  - market microstructure
+  - synthetic data
+  - BTCUSDT

@@ -4,7 +4,7 @@
 
 <p align="center">
   <a href="https://github.com/FaiyazEnayet/FlowForge/actions/workflows/ci.yml"><img src="https://github.com/FaiyazEnayet/FlowForge/actions/workflows/ci.yml/badge.svg?label=CI&labelColor=24292f" alt="CI"></a>
-  <img src="https://img.shields.io/badge/license-MIT-fffbf0?labelColor=24292f" alt="License: MIT">
+  <img src="https://img.shields.io/badge/license-Apache--2.0-fffbf0?labelColor=24292f" alt="License: Apache-2.0">
   <img src="https://img.shields.io/badge/Python-3.10%2B-3776AB?labelColor=24292f" alt="Python 3.10+">
   <img src="https://img.shields.io/badge/built%20with-PyTorch%20%2B%20diffusion-301934?labelColor=24292f" alt="Built with PyTorch + diffusion">
 </p>
@@ -112,4 +112,4 @@ The diffusion result improves on the VAE in mean Wasserstein distance, and the h
 
 ## License
 
-[MIT](LICENSE). Third-party datasets, libraries and fonts retain their own terms.
+[Apache-2.0](LICENSE). Third-party datasets, libraries and fonts retain their own terms.
