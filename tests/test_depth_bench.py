@@ -52,6 +52,72 @@ def test_shifted_windows_score_worse_than_copy():
         score_windows(real, real.copy())["composite"] + 0.5
 
 
+def _zero_inflated_windows(n=200, steps=60, seed=11):
+    """Real-like windows: about 65 percent exact-zero returns."""
+    rng = np.random.default_rng(seed)
+    x = _windows(n=n, steps=steps, seed=seed)
+    returns = rng.standard_normal((n, steps))
+    returns[rng.random((n, steps)) < 0.65] = 0.0
+    x[:, :, 0] = returns
+    # Spread widens with volatility so the conditional diagnostic
+    # has structure to measure.
+    x[:, :, 1] = 0.5 + np.abs(returns) + 0.05 * rng.random((n, steps))
+    return x
+
+
+def test_zero_inflated_terciles_admit_continuous_generator():
+    # Regression for the Dec 24 2026 miniature-campaign find:
+    # quantiles of all absolute returns put the first tercile edge
+    # at exactly 0.0, so the first bin held exact zeros only and
+    # no continuous generator could ever be eligible.
+    real = _zero_inflated_windows()
+    ret = np.abs(real[:, :, 0]).ravel()
+    assert (ret == 0).mean() > 0.6
+    assert np.quantile(ret, 1 / 3) == 0.0  # the old trap
+    rng = np.random.default_rng(12)
+    gen = _windows(n=200, seed=12)
+    gen[:, :, 0] = rng.standard_normal((200, 60))
+    gen[:, :, 1] = 0.5 + np.abs(gen[:, :, 0]) \
+        + 0.05 * rng.random((200, 60))
+    assert not np.any(gen[:, :, 0] == 0.0)
+    score = score_windows(real, gen)
+    cond = score["detail"]["conditional_components"]
+    assert all(edge > 0 for edge in cond["tercile_edges"])
+    assert not [m for m in cond["missing_support"]
+                if m["component"] == "spread_by_vol_tercile"]
+    assert score["estimable"]
+
+
+def test_zero_inflated_real_copy_and_shifted_spread():
+    real = _zero_inflated_windows()
+    copy = score_windows(real, real.copy())
+    assert copy["estimable"]
+    assert copy["composite"] < 1e-9
+    rng = np.random.default_rng(13)
+    gen = _windows(n=200, seed=13)
+    gen[:, :, 0] = rng.standard_normal((200, 60))
+    gen[:, :, 1] = 0.5 + np.abs(gen[:, :, 0]) \
+        + 0.05 * rng.random((200, 60))
+    shifted = gen.copy()
+    shifted[:, :, 1] += 2.0
+    assert score_windows(real, shifted)["conditional"] > \
+        score_windows(real, gen)["conditional"]
+
+
+def test_generator_without_near_zero_returns_stays_ineligible():
+    real = _zero_inflated_windows()
+    rng = np.random.default_rng(14)
+    gen = _windows(n=200, seed=14)
+    gen[:, :, 0] = np.sign(rng.standard_normal((200, 60))) \
+        * (5.0 + np.abs(rng.standard_normal((200, 60))))
+    score = score_windows(real, gen)
+    assert not score["estimable"]
+    missing = score["detail"]["conditional_components"][
+        "missing_support"]
+    assert any(m["component"] == "spread_by_vol_tercile"
+               and m["side"] == "generated" for m in missing)
+
+
 def test_persistence_freezes_book_and_zeroes_flow():
     real = _windows(n=5)
     last_states = real[:, 0, :].copy()

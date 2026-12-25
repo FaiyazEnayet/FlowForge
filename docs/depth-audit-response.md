@@ -601,3 +601,40 @@ protocol identity now binds the full constant set and the
 admission source changed. Approval remains the owner's
 decision. Residual limits are stated in
 docs/depth-official-path.md.
+
+## Miniature-campaign correction (Dec 24, 2026, after clearance)
+
+The miniature end-to-end campaign on the training PC, run after
+the final audit returned clear to train and before any official
+training, produced no eligible checkpoint: both flow evaluations
+were ineligible for conditional missing support. Root cause was
+in the metric, not the model. Real validation absolute returns
+are 63.2 percent (BTCUSDT) and 61.3 percent (ETHUSDT) exact
+zeros, so the depth-metrics-v2 tercile edges, quantiles of all
+absolute returns, were [0.0, 0.1226] and [0.0, 0.2023]; the
+first bin held exact zeros only and continuous generators
+populate it with probability essentially zero. Eligibility was
+structurally unreachable for both neural architectures at any
+step count or evaluation size. Baselines escaped because they
+copy real windows; synthetic test fixtures escaped because they
+are continuous. Simulation on the real validation cache
+confirmed continuous generated windows inestimable under v2 with
+the sole missing component the zero tercile, real-copy control
+estimable.
+
+Fix, metric revision depth-metrics-v3: tercile edges are the
+1/3 and 2/3 quantiles of the nonzero absolute returns, exact-zero
+mass joining the lowest stratum. Continuous generators populate
+every stratum with near-zero returns; a generator with no
+near-zero returns still misses the lowest stratum and stays
+ineligible; shifted spread is still penalized in the conditional
+component. Regression tests use a zero-inflated real-like fixture
+in tests/test_depth_bench.py. Validation baselines recomputed
+under v3, populations unchanged, test untouched: causal
+retrieval k=1 BTC 0.0232 to 0.0255, ETH 0.0705 to 0.0706;
+chunk-copy BTC 0.0486 to 0.0559, ETH 0.1159 to 0.1233; full
+table in examples/depth_benchmark_val_leaderboard.md. The
+protocol hash changed, the previously approved campaign hash no
+longer admits, and a regenerated candidate awaits owner
+approval. No official training had run, so no official result
+is affected.

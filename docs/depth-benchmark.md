@@ -8,7 +8,11 @@ external audit then required split and cache identity enforcement,
 causal persistence, exact Wasserstein-1 (metric revision
 depth-metrics-v2), extraction edge-case fixes (extraction revision
 depth-extract-v3), complete checkpoint resume, and a
-machine-enforced gate. All are recorded in
+machine-enforced gate. A final correction the same day, also before
+any official training: the miniature end-to-end campaign found the
+spread-by-volatility terciles structurally ineligible for
+continuous generators under zero-inflated returns, fixed as metric
+revision depth-metrics-v3 below. All are recorded in
 docs/depth-causal-correction.md. Preliminary 250-step development
 measurements were observed before this revision; the gate below is
 frozen before the official corrected-model comparison, and no claim
@@ -133,6 +137,24 @@ definitional, therefore keeps a numeric composite for comparison
 while remaining flagged. Tied tercile edges collapse bins
 deterministically and are recorded. Nonfinite generated values
 mark the composite NaN and inestimable.
+
+Zero-mass terciles (depth-metrics-v3, Dec 24 2026): real
+one-second absolute returns are zero-inflated, 63.2 percent exact
+zeros for BTCUSDT and 61.3 percent for ETHUSDT on validation, so
+tercile edges are the 1/3 and 2/3 quantiles of the nonzero
+absolute returns and the exact-zero mass joins the lowest
+stratum. Under depth-metrics-v2 the edges were quantiles of all
+absolute returns, the first edge was exactly 0.0, and the first
+bin held exact zeros only, which continuous generators cannot
+populate; every neural checkpoint would have been ineligible
+regardless of quality. The miniature campaign caught this before
+official training, so no official result is affected. A generator
+with no near-zero returns still misses the lowest stratum and is
+ineligible, and the marginal return distribution charges any
+missing zero mass. Validation baselines were recomputed under v3
+(causal retrieval k=1 BTC 0.0255, ETH 0.0706); v2 composites are
+preserved in docs/depth-causal-correction.md as the prior
+revision.
 
 Secondary diagnostics (per-feature marginals, per-series ACF errors,
 conditional components, validity rates, depth-imbalance consistency

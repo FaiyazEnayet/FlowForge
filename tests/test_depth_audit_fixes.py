@@ -528,14 +528,14 @@ def _score(composite, conditional=0.02, temporal=0.02):
     return {"composite": composite, "marginal": composite,
             "temporal": temporal, "conditional": conditional,
             "validity": 0.0, "estimable": True,
-            "metric_revision": "depth-metrics-v2",
+            "metric_revision": "depth-metrics-v3",
             "n_real_windows": 1380, "n_gen_windows": 1380}
 
 
 def _identity(mode="official", split="val"):
     tag = "1" if split == "val" else "2"
     return {"manifest_sha256": "a" * 64, "split": split,
-            "metric_revision": "depth-metrics-v2",
+            "metric_revision": "depth-metrics-v3",
             "extraction_revision": "depth-extract-v3",
             "symbols": ["BTCUSDT", "ETHUSDT"],
             "scoring_mode": mode,
@@ -600,14 +600,14 @@ def _candidate_report(scores, seed=0, identity=None, **sidecar_over):
         "number_of_windows": {"BTCUSDT": 1380, "ETHUSDT": 1380},
         "array_digests": {"BTCUSDT": "e" * 64, "ETHUSDT": "f" * 64},
         "projection_report": {"BTCUSDT": {}, "ETHUSDT": {}},
-        "metric_revision": "depth-metrics-v2",
+        "metric_revision": "depth-metrics-v3",
         "extraction_revision": "depth-extract-v3",
         "arch": arch}
     sidecar.update(sidecar_over)
     return {"benchmark": "flowforge-depth-v1",
             "scoring_mode": "official", "split": "val",
             "seed": sidecar.get("sampling_seed"),
-            "metric_revision": "depth-metrics-v2",
+            "metric_revision": "depth-metrics-v3",
             "extraction_revision": "depth-extract-v3",
             "identity": identity,
             "train_identity": _identity("official", split="train"),
@@ -623,7 +623,7 @@ def _baseline_report(baselines=None, identity=None):
     identity = identity if identity is not None else _identity("baselines")
     return {"benchmark": "flowforge-depth-v1",
             "scoring_mode": "baselines", "split": "val", "seed": 0,
-            "metric_revision": "depth-metrics-v2",
+            "metric_revision": "depth-metrics-v3",
             "extraction_revision": "depth-extract-v3",
             "identity": identity,
             "train_identity": _identity("baselines", split="train"),

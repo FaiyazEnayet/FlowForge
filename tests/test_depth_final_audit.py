@@ -207,7 +207,7 @@ def test_committed_benchmark_report_is_strict_json():
         ROOT, "examples", "depth_benchmark_val_results.json")
     with open(path) as fh:
         report = loads_strict(fh.read())
-    assert report["metric_revision"] == "depth-metrics-v2"
+    assert report["metric_revision"] == "depth-metrics-v3"
     incidence_path = os.path.join(
         ROOT, "examples", "depth_incidence_report.json")
     with open(incidence_path) as fh:
@@ -936,7 +936,7 @@ def test_test_split_requires_confirmation_authorization(
             cache_dir=ctx["cache_dir"])
     auth = {"authorization": "flowforge-depth-confirmation-v1",
             "split": "test", "manifest_sha256": "0" * 64,
-            "metric_revision": "depth-metrics-v2",
+            "metric_revision": "depth-metrics-v3",
             "extraction_revision": "depth-extract-v3"}
     auth_path = tmp_path / "auth.json"
     auth_path.write_text(json.dumps(auth))

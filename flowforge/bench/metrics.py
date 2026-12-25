@@ -1,13 +1,20 @@
 """Pre-registered depth benchmark metrics. Lower is better throughout.
 
 Headline composite: mean of marginal, temporal, conditional, and
-validity components. Metric revision depth-metrics-v2 (Dec 24 2026
-audit fix): exact empirical Wasserstein-1 replaces the 2001-point
-quantile approximation, and conditional diagnostics that cannot be
-estimated are reported as missing support with the composite marked
-inestimable instead of silently scoring zero. Results under the
-previous revision are preserved in docs/depth-causal-correction.md
-and are not comparable point-for-point.
+validity components. Metric revision depth-metrics-v3 (Dec 24 2026
+miniature-campaign correction): spread-by-volatility tercile edges
+are quantiles of the nonzero absolute returns, with the exact-zero
+mass joining the lowest stratum. Under depth-metrics-v2 the edges
+were quantiles of all absolute returns; with over 60 percent exact
+zeros in real validation data the first edge was 0.0 and the first
+bin held exact zeros only, which continuous generators cannot
+populate, so every neural checkpoint was structurally ineligible.
+The miniature campaign caught this before any official training;
+no official results are affected. Earlier revisions: v2 exact
+empirical Wasserstein-1 and missing-support reporting. Results
+under previous revisions are preserved in
+docs/depth-causal-correction.md and are not comparable
+point-for-point.
 """
 
 from __future__ import annotations
@@ -16,7 +23,7 @@ import numpy as np
 
 from . import data as data_mod
 
-METRIC_REVISION = "depth-metrics-v2"
+METRIC_REVISION = "depth-metrics-v3"
 SCORE_COMPONENTS = ("composite", "marginal", "temporal",
                     "conditional", "validity")
 ACF_SERIES = ("log_mid_return_bps", "spread_bps", "imbalance5")
@@ -143,11 +150,25 @@ def conditional_score(real, gen):
     missing support is definitional, therefore keep a numeric
     composite for comparison while remaining flagged. Tied tercile
     edges collapse bins deterministically and are recorded.
+
+    Zero-mass handling (depth-metrics-v3): real one-second returns
+    are zero-inflated (over 60 percent exact zeros on validation),
+    so tercile edges are the 1/3 and 2/3 quantiles of the nonzero
+    absolute returns and the exact-zero mass joins the lowest
+    stratum. Every edge is therefore positive whenever any nonzero
+    return exists, and a continuous generator populates the lowest
+    stratum with its near-zero returns instead of needing exact
+    zeros. A generator with no near-zero returns still misses the
+    lowest stratum or pays for it in the marginal return
+    distribution; it is never silently rewarded. With no nonzero
+    real returns there are no edges and a single bin is scored.
     """
     r, g = _flat(real), _flat(gen)
     ret_r = np.abs(r[:, _feature_index("log_mid_return_bps")])
     ret_g = np.abs(g[:, _feature_index("log_mid_return_bps")])
-    edges = np.unique(np.quantile(ret_r, [1 / 3, 2 / 3]))
+    nonzero_r = ret_r[ret_r > 0]
+    edges = np.unique(np.quantile(nonzero_r, [1 / 3, 2 / 3])) \
+        if len(nonzero_r) else np.empty(0)
     bounds = [-np.inf, *edges.tolist(), np.inf]
     spread_scale = r[:, _feature_index("spread_bps")].std() + 1e-12
     tercile_errs, missing = [], []

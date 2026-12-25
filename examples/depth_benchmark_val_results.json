@@ -2,13 +2,13 @@
   "benchmark": "flowforge-depth-v1",
   "confirmation_authorization": null,
   "protocol": "causal conditioning plus Dec 24 2026 audit fixes; docs/depth-causal-correction.md",
-  "metric_revision": "depth-metrics-v2",
+  "metric_revision": "depth-metrics-v3",
   "extraction_revision": "depth-extract-v3",
   "scoring_mode": "baselines",
   "identity": {
     "manifest_sha256": "1c795ecb6cdf36154b74d3638f371c5f0200c21da814c2cc44730fc5c69621f6",
     "split": "val",
-    "metric_revision": "depth-metrics-v2",
+    "metric_revision": "depth-metrics-v3",
     "extraction_revision": "depth-extract-v3",
     "symbols": [
       "BTCUSDT",
@@ -35,7 +35,7 @@
   "train_identity": {
     "manifest_sha256": "1c795ecb6cdf36154b74d3638f371c5f0200c21da814c2cc44730fc5c69621f6",
     "split": "train",
-    "metric_revision": "depth-metrics-v2",
+    "metric_revision": "depth-metrics-v3",
     "extraction_revision": "depth-extract-v3",
     "symbols": [
       "BTCUSDT",
@@ -146,21 +146,22 @@
     "gaussian_var_projected_diagnostic": "DIAGNOSTIC ONLY, VAR output after the neural generators' physical projection, for validity asymmetry accounting"
   },
   "synthetic_sidecar": null,
+  "export_receipt_digest": null,
   "campaign_hash": null,
   "results": {
     "BTCUSDT": {
       "persistence": {
-        "composite": 1.5884219570738485,
+        "composite": 1.5899009539824558,
         "marginal": 5.699970229799412,
         "temporal": 0.4563128918322483,
-        "conditional": 0.19740470666373375,
+        "conditional": 0.20332069429816246,
         "validity": 0.0,
         "estimable": false,
         "inestimable_reasons": [
           "conditional diagnostic missing generated support recorded in detail; numeric composite follows the registered missing-support scoring convention and the method is gate-ineligible as a candidate",
           "generated series degenerate (constant) where the real series is not: [{'series': 'log_mid_return_bps', 'lag': 1, 'real_degenerate': False, 'generated_degenerate': True}, {'series': 'log_mid_return_bps', 'lag': 5, 'real_degenerate': False, 'generated_degenerate': True}, {'series': 'log_mid_return_bps', 'lag': 10, 'real_degenerate': False, 'generated_degenerate': True}, {'series': 'abs_log_mid_return_bps', 'lag': 1, 'real_degenerate': False, 'generated_degenerate': True}, {'series': 'abs_log_mid_return_bps', 'lag': 5, 'real_degenerate': False, 'generated_degenerate': True}, {'series': 'abs_log_mid_return_bps', 'lag': 10, 'real_degenerate': False, 'generated_degenerate': True}, {'series': 'imbalance5', 'lag': 1, 'real_degenerate': False, 'generated_degenerate': True}, {'series': 'signed_volume_ratio', 'lag': 0, 'real_degenerate': False, 'generated_degenerate': True}, {'series': 'signed_volume_ratio', 'lag': 1, 'real_degenerate': False, 'generated_degenerate': True}]; placeholder zero correlations are not estimates"
         ],
-        "metric_revision": "depth-metrics-v2",
+        "metric_revision": "depth-metrics-v3",
         "detail": {
           "marginal_per_feature": {
             "log_mid_return_bps": 0.41317135474309497,
@@ -229,28 +230,28 @@
             ]
           },
           "conditional_components": {
-            "spread_by_vol_tercile": 0.017317096494998213,
+            "spread_by_vol_tercile": 0.03506505939828438,
             "lead_correlations": 0.2509442740464585,
             "responsiveness_proxy": 0.32395274944974445,
             "missing_support": [
               {
                 "component": "spread_by_vol_tercile",
                 "bin": [
-                  0.0,
-                  0.12257533018335336
+                  0.4802472033507554,
+                  1.0754699863819093
                 ],
                 "side": "generated",
-                "real_n": 2882,
+                "real_n": 10160,
                 "gen_n": 0
               },
               {
                 "component": "spread_by_vol_tercile",
                 "bin": [
-                  0.12257533018335336,
+                  1.0754699863819093,
                   null
                 ],
                 "side": "generated",
-                "real_n": 27600,
+                "real_n": 10161,
                 "gen_n": 0
               },
               {
@@ -282,8 +283,8 @@
               }
             ],
             "tercile_edges": [
-              0.0,
-              0.12257533018335336
+              0.4802472033507554,
+              1.0754699863819093
             ],
             "estimable": false
           },
@@ -309,14 +310,14 @@
         "n_gen_windows": 1380
       },
       "chunk_copy": {
-        "composite": 0.048606270123476264,
+        "composite": 0.0558719159227824,
         "marginal": 0.06157047193403765,
         "temporal": 0.08275400761024584,
-        "conditional": 0.050100600949621564,
+        "conditional": 0.07916318414684613,
         "validity": 0.0,
         "estimable": true,
         "inestimable_reasons": [],
-        "metric_revision": "depth-metrics-v2",
+        "metric_revision": "depth-metrics-v3",
         "detail": {
           "marginal_per_feature": {
             "log_mid_return_bps": 0.054299142213805184,
@@ -348,14 +349,14 @@
             "degenerate_correlations": []
           },
           "conditional_components": {
-            "spread_by_vol_tercile": 0.08229690734479204,
+            "spread_by_vol_tercile": 0.16948465693646575,
             "lead_correlations": 0.04758289108570838,
             "responsiveness_proxy": 0.020422004418364254,
             "missing_support": [],
             "degenerate_correlations": [],
             "tercile_edges": [
-              0.0,
-              0.12257533018335336
+              0.4802472033507554,
+              1.0754699863819093
             ],
             "estimable": true
           },
@@ -381,14 +382,14 @@
         "n_gen_windows": 1380
       },
       "causal_regime_retrieval": {
-        "composite": 0.023215070526396375,
+        "composite": 0.025536217955644043,
         "marginal": 0.0445355776026028,
         "temporal": 0.022768611398333208,
-        "conditional": 0.025556093104649485,
+        "conditional": 0.03484068282164015,
         "validity": 0.0,
         "estimable": true,
         "inestimable_reasons": [],
-        "metric_revision": "depth-metrics-v2",
+        "metric_revision": "depth-metrics-v3",
         "detail": {
           "marginal_per_feature": {
             "log_mid_return_bps": 0.019540533241524004,
@@ -420,14 +421,14 @@
             "degenerate_correlations": []
           },
           "conditional_components": {
-            "spread_by_vol_tercile": 0.028801193470381518,
+            "spread_by_vol_tercile": 0.056654962621353507,
             "lead_correlations": 0.02314969530775025,
             "responsiveness_proxy": 0.02471739053581669,
             "missing_support": [],
             "degenerate_correlations": [],
             "tercile_edges": [
-              0.0,
-              0.12257533018335336
+              0.4802472033507554,
+              1.0754699863819093
             ],
             "estimable": true
           },
@@ -453,14 +454,14 @@
         "n_gen_windows": 1380
       },
       "causal_regime_retrieval_k8": {
-        "composite": 0.022693942549567504,
+        "composite": 0.02313992179782792,
         "marginal": 0.04735980101426005,
         "temporal": 0.025581822692854157,
-        "conditional": 0.017834146491155806,
+        "conditional": 0.01961806348419747,
         "validity": 0.0,
         "estimable": true,
         "inestimable_reasons": [],
-        "metric_revision": "depth-metrics-v2",
+        "metric_revision": "depth-metrics-v3",
         "detail": {
           "marginal_per_feature": {
             "log_mid_return_bps": 0.02770350554377605,
@@ -492,14 +493,14 @@
             "degenerate_correlations": []
           },
           "conditional_components": {
-            "spread_by_vol_tercile": 0.018965542610315755,
+            "spread_by_vol_tercile": 0.02431729358944075,
             "lead_correlations": 0.023335363593292902,
             "responsiveness_proxy": 0.011201533269858762,
             "missing_support": [],
             "degenerate_correlations": [],
             "tercile_edges": [
-              0.0,
-              0.12257533018335336
+              0.4802472033507554,
+              1.0754699863819093
             ],
             "estimable": true
           },
@@ -525,14 +526,14 @@
         "n_gen_windows": 1380
       },
       "oracle_regime_chunk_copy_diagnostic": {
-        "composite": 0.01647535395457934,
+        "composite": 0.015908450086324445,
         "marginal": 0.04094768199499185,
         "temporal": 0.009885854580150708,
-        "conditional": 0.0150678792431748,
+        "conditional": 0.012800263770155222,
         "validity": 0.0,
         "estimable": true,
         "inestimable_reasons": [],
-        "metric_revision": "depth-metrics-v2",
+        "metric_revision": "depth-metrics-v3",
         "detail": {
           "marginal_per_feature": {
             "log_mid_return_bps": 0.0185689015998522,
@@ -564,14 +565,14 @@
             "degenerate_correlations": []
           },
           "conditional_components": {
-            "spread_by_vol_tercile": 0.01847178197282571,
+            "spread_by_vol_tercile": 0.011668935553766975,
             "lead_correlations": 0.017637529908971095,
             "responsiveness_proxy": 0.009094325847727593,
             "missing_support": [],
             "degenerate_correlations": [],
             "tercile_edges": [
-              0.0,
-              0.12257533018335336
+              0.4802472033507554,
+              1.0754699863819093
             ],
             "estimable": true
           },
@@ -597,17 +598,17 @@
         "n_gen_windows": 1380
       },
       "oracle_first_target_state_persistence_diagnostic": {
-        "composite": 1.590287428759486,
+        "composite": 1.59078083149433,
         "marginal": 5.705258534491198,
         "temporal": 0.4563128918322484,
-        "conditional": 0.19957828871449754,
+        "conditional": 0.2015518996538738,
         "validity": 0.0,
         "estimable": false,
         "inestimable_reasons": [
           "conditional diagnostic missing generated support recorded in detail; numeric composite follows the registered missing-support scoring convention and the method is gate-ineligible as a candidate",
           "generated series degenerate (constant) where the real series is not: [{'series': 'log_mid_return_bps', 'lag': 1, 'real_degenerate': False, 'generated_degenerate': True}, {'series': 'log_mid_return_bps', 'lag': 5, 'real_degenerate': False, 'generated_degenerate': True}, {'series': 'log_mid_return_bps', 'lag': 10, 'real_degenerate': False, 'generated_degenerate': True}, {'series': 'abs_log_mid_return_bps', 'lag': 1, 'real_degenerate': False, 'generated_degenerate': True}, {'series': 'abs_log_mid_return_bps', 'lag': 5, 'real_degenerate': False, 'generated_degenerate': True}, {'series': 'abs_log_mid_return_bps', 'lag': 10, 'real_degenerate': False, 'generated_degenerate': True}, {'series': 'imbalance5', 'lag': 1, 'real_degenerate': False, 'generated_degenerate': True}, {'series': 'signed_volume_ratio', 'lag': 0, 'real_degenerate': False, 'generated_degenerate': True}, {'series': 'signed_volume_ratio', 'lag': 1, 'real_degenerate': False, 'generated_degenerate': True}]; placeholder zero correlations are not estimates"
         ],
-        "metric_revision": "depth-metrics-v2",
+        "metric_revision": "depth-metrics-v3",
         "detail": {
           "marginal_per_feature": {
             "log_mid_return_bps": 0.41317135474309497,
@@ -676,28 +677,28 @@
             ]
           },
           "conditional_components": {
-            "spread_by_vol_tercile": 0.023837842647289553,
+            "spread_by_vol_tercile": 0.029758675465418393,
             "lead_correlations": 0.2509442740464585,
             "responsiveness_proxy": 0.32395274944974445,
             "missing_support": [
               {
                 "component": "spread_by_vol_tercile",
                 "bin": [
-                  0.0,
-                  0.12257533018335336
+                  0.4802472033507554,
+                  1.0754699863819093
                 ],
                 "side": "generated",
-                "real_n": 2882,
+                "real_n": 10160,
                 "gen_n": 0
               },
               {
                 "component": "spread_by_vol_tercile",
                 "bin": [
-                  0.12257533018335336,
+                  1.0754699863819093,
                   null
                 ],
                 "side": "generated",
-                "real_n": 27600,
+                "real_n": 10161,
                 "gen_n": 0
               },
               {
@@ -729,8 +730,8 @@
               }
             ],
             "tercile_edges": [
-              0.0,
-              0.12257533018335336
+              0.4802472033507554,
+              1.0754699863819093
             ],
             "estimable": false
           },
@@ -756,14 +757,14 @@
         "n_gen_windows": 1380
       },
       "gaussian_var": {
-        "composite": 0.19140737179967351,
+        "composite": 0.1934210958893468,
         "marginal": 0.47996772456359255,
         "temporal": 0.06841440372760192,
-        "conditional": 0.02024252798962521,
+        "conditional": 0.028297424348318372,
         "validity": 0.19700483091787438,
         "estimable": true,
         "inestimable_reasons": [],
-        "metric_revision": "depth-metrics-v2",
+        "metric_revision": "depth-metrics-v3",
         "detail": {
           "marginal_per_feature": {
             "log_mid_return_bps": 0.5448995529579658,
@@ -795,14 +796,14 @@
             "degenerate_correlations": []
           },
           "conditional_components": {
-            "spread_by_vol_tercile": 0.00598220188587923,
+            "spread_by_vol_tercile": 0.030146890961958717,
             "lead_correlations": 0.024572017441324492,
             "responsiveness_proxy": 0.030173364641671908,
             "missing_support": [],
             "degenerate_correlations": [],
             "tercile_edges": [
-              0.0,
-              0.12257533018335336
+              0.4802472033507554,
+              1.0754699863819093
             ],
             "estimable": true
           },
@@ -929,14 +930,14 @@
         "n_gen_windows": 1380
       },
       "gaussian_var_projected_diagnostic": {
-        "composite": 0.23155183160226478,
+        "composite": 0.2850467490747584,
         "marginal": 0.40947516077461943,
         "temporal": 0.06419425772200345,
-        "conditional": 0.45253790791243625,
+        "conditional": 0.6665175778024107,
         "validity": 0.0,
         "estimable": true,
         "inestimable_reasons": [],
-        "metric_revision": "depth-metrics-v2",
+        "metric_revision": "depth-metrics-v3",
         "detail": {
           "marginal_per_feature": {
             "log_mid_return_bps": 0.5448995529579658,
@@ -968,14 +969,14 @@
             "degenerate_correlations": []
           },
           "conditional_components": {
-            "spread_by_vol_tercile": 1.2964364876323244,
+            "spread_by_vol_tercile": 1.938375497302248,
             "lead_correlations": 0.031003871463312346,
             "responsiveness_proxy": 0.030173364641671908,
             "missing_support": [],
             "degenerate_correlations": [],
             "tercile_edges": [
-              0.0,
-              0.12257533018335336
+              0.4802472033507554,
+              1.0754699863819093
             ],
             "estimable": true
           },
@@ -1003,17 +1004,17 @@
     },
     "ETHUSDT": {
       "persistence": {
-        "composite": 1.180610150092316,
+        "composite": 1.1819365345805002,
         "marginal": 4.01750055529049,
         "temporal": 0.47468938610291206,
-        "conditional": 0.23025065897586203,
+        "conditional": 0.23555619692859833,
         "validity": 0.0,
         "estimable": false,
         "inestimable_reasons": [
           "conditional diagnostic missing generated support recorded in detail; numeric composite follows the registered missing-support scoring convention and the method is gate-ineligible as a candidate",
           "generated series degenerate (constant) where the real series is not: [{'series': 'log_mid_return_bps', 'lag': 1, 'real_degenerate': False, 'generated_degenerate': True}, {'series': 'log_mid_return_bps', 'lag': 5, 'real_degenerate': False, 'generated_degenerate': True}, {'series': 'log_mid_return_bps', 'lag': 10, 'real_degenerate': False, 'generated_degenerate': True}, {'series': 'abs_log_mid_return_bps', 'lag': 1, 'real_degenerate': False, 'generated_degenerate': True}, {'series': 'abs_log_mid_return_bps', 'lag': 5, 'real_degenerate': False, 'generated_degenerate': True}, {'series': 'abs_log_mid_return_bps', 'lag': 10, 'real_degenerate': False, 'generated_degenerate': True}, {'series': 'imbalance5', 'lag': 1, 'real_degenerate': False, 'generated_degenerate': True}, {'series': 'signed_volume_ratio', 'lag': 0, 'real_degenerate': False, 'generated_degenerate': True}, {'series': 'signed_volume_ratio', 'lag': 1, 'real_degenerate': False, 'generated_degenerate': True}]; placeholder zero correlations are not estimates"
         ],
-        "metric_revision": "depth-metrics-v2",
+        "metric_revision": "depth-metrics-v3",
         "detail": {
           "marginal_per_feature": {
             "log_mid_return_bps": 0.4061397431383189,
@@ -1082,28 +1083,28 @@
             ]
           },
           "conditional_components": {
-            "spread_by_vol_tercile": 0.014348236758170449,
+            "spread_by_vol_tercile": 0.030264850616379273,
             "lead_correlations": 0.2648737570806699,
             "responsiveness_proxy": 0.4115299830887458,
             "missing_support": [
               {
                 "component": "spread_by_vol_tercile",
                 "bin": [
-                  0.0,
-                  0.20228901256885173
+                  0.47415515720082274,
+                  1.1277098215585324
                 ],
                 "side": "generated",
-                "real_n": 4450,
+                "real_n": 10683,
                 "gen_n": 0
               },
               {
                 "component": "spread_by_vol_tercile",
                 "bin": [
-                  0.20228901256885173,
+                  1.1277098215585324,
                   null
                 ],
                 "side": "generated",
-                "real_n": 27600,
+                "real_n": 10683,
                 "gen_n": 0
               },
               {
@@ -1135,8 +1136,8 @@
               }
             ],
             "tercile_edges": [
-              0.0,
-              0.20228901256885173
+              0.47415515720082274,
+              1.1277098215585324
             ],
             "estimable": false
           },
@@ -1162,14 +1163,14 @@
         "n_gen_windows": 1380
       },
       "chunk_copy": {
-        "composite": 0.1159207422357058,
+        "composite": 0.1233109612557682,
         "marginal": 0.2838596564802082,
         "temporal": 0.10136871039433337,
-        "conditional": 0.07845460206828159,
+        "conditional": 0.1080154781485312,
         "validity": 0.0,
         "estimable": true,
         "inestimable_reasons": [],
-        "metric_revision": "depth-metrics-v2",
+        "metric_revision": "depth-metrics-v3",
         "detail": {
           "marginal_per_feature": {
             "log_mid_return_bps": 0.06136862682601443,
@@ -1201,14 +1202,14 @@
             "degenerate_correlations": []
           },
           "conditional_components": {
-            "spread_by_vol_tercile": 0.10350041413204643,
+            "spread_by_vol_tercile": 0.19218304237279527,
             "lead_correlations": 0.0625678998780717,
             "responsiveness_proxy": 0.06929549219472662,
             "missing_support": [],
             "degenerate_correlations": [],
             "tercile_edges": [
-              0.0,
-              0.20228901256885173
+              0.47415515720082274,
+              1.1277098215585324
             ],
             "estimable": true
           },
@@ -1234,14 +1235,14 @@
         "n_gen_windows": 1380
       },
       "causal_regime_retrieval": {
-        "composite": 0.07047267979872462,
+        "composite": 0.07055018172907854,
         "marginal": 0.23672339317198118,
         "temporal": 0.0068676999875609485,
-        "conditional": 0.03829962603535634,
+        "conditional": 0.03860963375677201,
         "validity": 0.0,
         "estimable": true,
         "inestimable_reasons": [],
-        "metric_revision": "depth-metrics-v2",
+        "metric_revision": "depth-metrics-v3",
         "detail": {
           "marginal_per_feature": {
             "log_mid_return_bps": 0.04251022024299625,
@@ -1273,14 +1274,14 @@
             "degenerate_correlations": []
           },
           "conditional_components": {
-            "spread_by_vol_tercile": 0.017088041125341295,
+            "spread_by_vol_tercile": 0.018018064289588315,
             "lead_correlations": 0.004641170332009313,
             "responsiveness_proxy": 0.09316966664871841,
             "missing_support": [],
             "degenerate_correlations": [],
             "tercile_edges": [
-              0.0,
-              0.20228901256885173
+              0.47415515720082274,
+              1.1277098215585324
             ],
             "estimable": true
           },
@@ -1306,14 +1307,14 @@
         "n_gen_windows": 1380
       },
       "causal_regime_retrieval_k8": {
-        "composite": 0.07660157963767933,
+        "composite": 0.07791912316225902,
         "marginal": 0.2369654159229296,
         "temporal": 0.04554882128187563,
-        "conditional": 0.02389208134591211,
+        "conditional": 0.02916225544423082,
         "validity": 0.0,
         "estimable": true,
         "inestimable_reasons": [],
-        "metric_revision": "depth-metrics-v2",
+        "metric_revision": "depth-metrics-v3",
         "detail": {
           "marginal_per_feature": {
             "log_mid_return_bps": 0.040642096521388435,
@@ -1345,14 +1346,14 @@
             "degenerate_correlations": []
           },
           "conditional_components": {
-            "spread_by_vol_tercile": 0.038474523114783034,
+            "spread_by_vol_tercile": 0.054285045409739184,
             "lead_correlations": 0.03248453508675893,
             "responsiveness_proxy": 0.0007171858361943573,
             "missing_support": [],
             "degenerate_correlations": [],
             "tercile_edges": [
-              0.0,
-              0.20228901256885173
+              0.47415515720082274,
+              1.1277098215585324
             ],
             "estimable": true
           },
@@ -1378,14 +1379,14 @@
         "n_gen_windows": 1380
       },
       "oracle_regime_chunk_copy_diagnostic": {
-        "composite": 0.06808574114215107,
+        "composite": 0.06770871127181127,
         "marginal": 0.21867417224815114,
         "temporal": 0.013253224696052612,
-        "conditional": 0.04041556762440055,
+        "conditional": 0.03890744814304137,
         "validity": 0.0,
         "estimable": true,
         "inestimable_reasons": [],
-        "metric_revision": "depth-metrics-v2",
+        "metric_revision": "depth-metrics-v3",
         "detail": {
           "marginal_per_feature": {
             "log_mid_return_bps": 0.023630666871125548,
@@ -1417,14 +1418,14 @@
             "degenerate_correlations": []
           },
           "conditional_components": {
-            "spread_by_vol_tercile": 0.021629959635025727,
+            "spread_by_vol_tercile": 0.017105601190948182,
             "lead_correlations": 0.00730427040263409,
             "responsiveness_proxy": 0.09231247283554184,
             "missing_support": [],
             "degenerate_correlations": [],
             "tercile_edges": [
-              0.0,
-              0.20228901256885173
+              0.47415515720082274,
+              1.1277098215585324
             ],
             "estimable": true
           },
@@ -1450,17 +1451,17 @@
         "n_gen_windows": 1380
       },
       "oracle_first_target_state_persistence_diagnostic": {
-        "composite": 1.1831432105686244,
+        "composite": 1.1843032866769332,
         "marginal": 4.0274718562551985,
         "temporal": 0.47468938610291206,
-        "conditional": 0.2304115999163867,
+        "conditional": 0.23505190434962184,
         "validity": 0.0,
         "estimable": false,
         "inestimable_reasons": [
           "conditional diagnostic missing generated support recorded in detail; numeric composite follows the registered missing-support scoring convention and the method is gate-ineligible as a candidate",
           "generated series degenerate (constant) where the real series is not: [{'series': 'log_mid_return_bps', 'lag': 1, 'real_degenerate': False, 'generated_degenerate': True}, {'series': 'log_mid_return_bps', 'lag': 5, 'real_degenerate': False, 'generated_degenerate': True}, {'series': 'log_mid_return_bps', 'lag': 10, 'real_degenerate': False, 'generated_degenerate': True}, {'series': 'abs_log_mid_return_bps', 'lag': 1, 'real_degenerate': False, 'generated_degenerate': True}, {'series': 'abs_log_mid_return_bps', 'lag': 5, 'real_degenerate': False, 'generated_degenerate': True}, {'series': 'abs_log_mid_return_bps', 'lag': 10, 'real_degenerate': False, 'generated_degenerate': True}, {'series': 'imbalance5', 'lag': 1, 'real_degenerate': False, 'generated_degenerate': True}, {'series': 'signed_volume_ratio', 'lag': 0, 'real_degenerate': False, 'generated_degenerate': True}, {'series': 'signed_volume_ratio', 'lag': 1, 'real_degenerate': False, 'generated_degenerate': True}]; placeholder zero correlations are not estimates"
         ],
-        "metric_revision": "depth-metrics-v2",
+        "metric_revision": "depth-metrics-v3",
         "detail": {
           "marginal_per_feature": {
             "log_mid_return_bps": 0.4061397431383189,
@@ -1529,28 +1530,28 @@
             ]
           },
           "conditional_components": {
-            "spread_by_vol_tercile": 0.014831059579744477,
+            "spread_by_vol_tercile": 0.02875197287944986,
             "lead_correlations": 0.2648737570806699,
             "responsiveness_proxy": 0.4115299830887458,
             "missing_support": [
               {
                 "component": "spread_by_vol_tercile",
                 "bin": [
-                  0.0,
-                  0.20228901256885173
+                  0.47415515720082274,
+                  1.1277098215585324
                 ],
                 "side": "generated",
-                "real_n": 4450,
+                "real_n": 10683,
                 "gen_n": 0
               },
               {
                 "component": "spread_by_vol_tercile",
                 "bin": [
-                  0.20228901256885173,
+                  1.1277098215585324,
                   null
                 ],
                 "side": "generated",
-                "real_n": 27600,
+                "real_n": 10683,
                 "gen_n": 0
               },
               {
@@ -1582,8 +1583,8 @@
               }
             ],
             "tercile_edges": [
-              0.0,
-              0.20228901256885173
+              0.47415515720082274,
+              1.1277098215585324
             ],
             "estimable": false
           },
@@ -1609,14 +1610,14 @@
         "n_gen_windows": 1380
       },
       "gaussian_var": {
-        "composite": 0.1899788664138139,
+        "composite": 0.18943971338384366,
         "marginal": 0.6173019302089316,
         "temporal": 0.07172552257222627,
-        "conditional": 0.023620500796802904,
+        "conditional": 0.021463888676921897,
         "validity": 0.04726751207729469,
         "estimable": true,
         "inestimable_reasons": [],
-        "metric_revision": "depth-metrics-v2",
+        "metric_revision": "depth-metrics-v3",
         "detail": {
           "marginal_per_feature": {
             "log_mid_return_bps": 0.6030655846879354,
@@ -1648,14 +1649,14 @@
             "degenerate_correlations": []
           },
           "conditional_components": {
-            "spread_by_vol_tercile": 0.025165164557339265,
+            "spread_by_vol_tercile": 0.01869532819769625,
             "lead_correlations": 0.032079608746993026,
             "responsiveness_proxy": 0.013616729086076413,
             "missing_support": [],
             "degenerate_correlations": [],
             "tercile_edges": [
-              0.0,
-              0.20228901256885173
+              0.47415515720082274,
+              1.1277098215585324
             ],
             "estimable": true
           },
@@ -1782,14 +1783,14 @@
         "n_gen_windows": 1380
       },
       "gaussian_var_projected_diagnostic": {
-        "composite": 0.1701503563833866,
+        "composite": 0.17056227358191844,
         "marginal": 0.5775166704263841,
         "temporal": 0.07080402652516486,
-        "conditional": 0.03228072858199743,
+        "conditional": 0.03392839737612491,
         "validity": 0.0,
         "estimable": true,
         "inestimable_reasons": [],
-        "metric_revision": "depth-metrics-v2",
+        "metric_revision": "depth-metrics-v3",
         "detail": {
           "marginal_per_feature": {
             "log_mid_return_bps": 0.6030655846879354,
@@ -1821,14 +1822,14 @@
             "degenerate_correlations": []
           },
           "conditional_components": {
-            "spread_by_vol_tercile": 0.04565098370881988,
+            "spread_by_vol_tercile": 0.0505939900912023,
             "lead_correlations": 0.037574472951096,
             "responsiveness_proxy": 0.013616729086076413,
             "missing_support": [],
             "degenerate_correlations": [],
             "tercile_edges": [
-              0.0,
-              0.20228901256885173
+              0.47415515720082274,
+              1.1277098215585324
             ],
             "estimable": true
           },
@@ -1855,5 +1856,5 @@
       }
     }
   },
-  "runtime_seconds": 17.17
+  "runtime_seconds": 20.29
 }

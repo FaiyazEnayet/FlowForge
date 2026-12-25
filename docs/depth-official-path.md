@@ -71,10 +71,18 @@ call time. Package __init__ re-exports are public API only and
 are never read by admission, scoring, training, export, or
 gate code.
 
-Extraction and metrics are frozen as of the fourth audit:
-depth-extract-v3, depth-metrics-v2, populations train 5,208 and
+Extraction is frozen as of the fourth audit (depth-extract-v3).
+Metrics moved to depth-metrics-v3 on Dec 24 2026 after the
+miniature campaign found the v2 spread-by-volatility terciles
+structurally ineligible for continuous generators under
+zero-inflated returns (first edge exactly 0.0, first bin exact
+zeros only); v3 edges are nonzero-return quantiles with the zero
+mass in the lowest stratum. No official training had run, so no
+official result is affected. Populations train 5,208 and
 validation 1,380 windows per symbol, causal retrieval k=1
-validation composites BTC 0.0232 and ETH 0.0705, test untouched.
+validation composites under v3 BTC 0.0255 and ETH 0.0706, test
+untouched. The previously approved campaign hash no longer
+admits; a regenerated candidate awaits owner approval.
 
 ## Entrypoint inventory
 
