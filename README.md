@@ -14,9 +14,7 @@
   <a href="#run-locally"><img src="https://img.shields.io/badge/Run-Locally-111f32?style=for-the-badge&labelColor=0c1727" alt="Run Locally"></a>
 </p>
 
-FlowForge generates short market-state sequences from recorded BTCUSDT data and tests how closely a model can reproduce observed market behavior. The result is synthetic data evaluated on the behavior it captures, with distributional and temporal checks that go well beyond a plausible price trace.
-
-FlowForge generates realistic synthetic order-book minutes from limited real recordings, so simulations can be tested without needing unlimited real data.
+FlowForge generates short market-state sequences from recorded BTCUSDT data and tests how closely a model can reproduce observed market behavior. The result is synthetic data evaluated on the behavior it captures, with distributional and temporal checks that go well beyond a plausible price trace. It creates realistic synthetic order-book minutes from limited real recordings, so simulations can be tested without needing unlimited real data.
 
 
 <p align="center"><a href="https://faiyazenayet.github.io/FlowForge/docs/dashboard.html"><img src="docs/demo.gif?v=market-windows-20261113" alt="FlowForge demo"></a></p>
