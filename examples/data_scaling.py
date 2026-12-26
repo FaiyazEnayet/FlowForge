@@ -44,7 +44,8 @@ import torch
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
-from flowforge.baselines import RegimeMatchedChunkCopyBaseline
+from flowforge.baselines import (RegimeMatchedChunkCopyBaseline,
+                                 segment_ids_from_windows)
 from flowforge.data import build_dataset
 from flowforge.models import BookDDPM, CondVAE, count_params, train_ddpm, train_vae
 from flowforge.quality import (assert_quality, effective_coverage,
@@ -75,11 +76,14 @@ ROOT = os.path.join(os.path.dirname(__file__), "..")
 
 def _arm_windows(ds, n_sessions):
     keep = ds.train.session_ids < n_sessions
+    segment_ids = segment_ids_from_windows(
+        ds.train.session_ids[keep], ds.train.t_start[keep],
+        ds.train.t_end[keep])
     return (ds.train.x[keep], ds.train.regime[keep],
-            ds.train.session_ids[keep])
+            ds.train.session_ids[keep], segment_ids)
 
 
-def _run_method(method, arm, x, regime, session_ids, ds, seed):
+def _run_method(method, arm, x, regime, session_ids, segment_ids, ds, seed):
     """Train one method on one arm with one paired seed; generate
     test- and validation-conditioned windows and score both."""
     x_t = torch.from_numpy(np.ascontiguousarray(x))
@@ -119,7 +123,7 @@ def _run_method(method, arm, x, regime, session_ids, ds, seed):
     elif method == "chunk_copy":
         baseline = RegimeMatchedChunkCopyBaseline(
             x, regime, block_len=CHUNK_COPY_BLOCK,
-            session_ids=session_ids)
+            session_ids=session_ids, segment_ids=segment_ids)
         n_params = 0
         train_seconds = time.time() - t0
         t0 = time.time()
@@ -225,8 +229,9 @@ def main() -> None:
     arm_data = {}
     arms = {}
     for arm, n_sessions in SIZES.items():
-        x, regime, session_ids = _arm_windows(ds, n_sessions)
-        arm_data[arm] = (x, regime, session_ids)
+        x, regime, session_ids, segment_ids = _arm_windows(
+            ds, n_sessions)
+        arm_data[arm] = (x, regime, session_ids, segment_ids)
         sessions = [by_id[sid] for sid in plan["arms"][arm]]
         arms[arm] = effective_coverage(sessions, len(x))
         arms[arm]["days"] = plan["arm_days"][arm]
@@ -234,7 +239,8 @@ def main() -> None:
         pool_dirs[:SIZES["small"]], OVERLAP_STRIDE,
         ds.feature_mean, ds.feature_std, ds.regime_mean, ds.regime_std)
     arm_data["overlap"] = (overlap["x"], overlap["regime"],
-                           overlap["session_ids"])
+                           overlap["session_ids"],
+                           overlap["segment_ids"])
     arms["overlap"] = effective_coverage(
         [by_id[sid] for sid in plan["arms"]["small"]],
         len(overlap["x"]))
@@ -245,10 +251,11 @@ def main() -> None:
     gens: dict[str, list[np.ndarray]] = {}
     for method in ("ddpm", "vae", "chunk_copy"):
         for arm in ("small", "medium", "large", "overlap"):
-            x, regime, session_ids = arm_data[arm]
+            x, regime, session_ids, segment_ids = arm_data[arm]
             for seed in SEEDS:
                 row, gen_test = _run_method(
-                    method, arm, x, regime, session_ids, ds, seed)
+                    method, arm, x, regime, session_ids, segment_ids,
+                    ds, seed)
                 rows.append(row)
                 gens.setdefault(f"{method}_{arm}", []).append(gen_test)
                 print(f"{method} {arm} seed {seed}: "

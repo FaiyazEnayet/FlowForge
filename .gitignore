@@ -13,3 +13,21 @@ runs/
 *.npz
 .DS_Store
 !data/quality_report.json
+
+# Depth recording and training artifacts stay local. Sanitized
+# aggregate JSON results remain committable.
+depth-cache/
+recordings/
+checkpoints/
+*.pt
+*.pth
+*.ckpt
+*.safetensors
+*.parquet
+*.npy
+*.arrow
+*.feather
+*.pkl
+*.joblib
+depth-private/
+depth-exports/

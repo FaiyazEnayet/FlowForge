@@ -269,8 +269,9 @@ def run_ablation(seeds=(7, 107), epochs=30, n_train=240, n_eval=120,
                count_params(vae), dt, 2 * n_eval)
 
     # E: chunk-copy (seed-independent apart from its draw seed).
+    # Synthetic fixture windows form one continuous segment.
     copy_base = RegimeMatchedChunkCopyBaseline(
-        std(train_phys), train_regime)
+        std(train_phys), train_regime, assume_single_segment=True)
     gen_val_cc, _ = copy_base.generate(n_eval, val_regime, seed=999)
     gen_test_cc, _ = copy_base.generate(n_eval, test_regime, seed=999)
     record("chunk_copy", _score_arm(real_test, gen_test_cc, real_val,
