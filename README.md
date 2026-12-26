@@ -4,7 +4,7 @@
 
 <p align="center">
   <a href="https://github.com/FaiyazEnayet/FlowForge/actions/workflows/ci.yml"><img src="https://github.com/FaiyazEnayet/FlowForge/actions/workflows/ci.yml/badge.svg?label=CI&labelColor=24292f" alt="CI"></a>
-  <img src="https://img.shields.io/badge/license-MIT-fffbf0?labelColor=24292f" alt="License: MIT">
+  <img src="https://img.shields.io/badge/license-Apache--2.0-fffbf0?labelColor=24292f" alt="License: Apache-2.0">
   <img src="https://img.shields.io/badge/Python-3.10%2B-3776AB?labelColor=24292f" alt="Python 3.10+">
   <img src="https://img.shields.io/badge/built%20with-PyTorch%20%2B%20diffusion-301934?labelColor=24292f" alt="Built with PyTorch + diffusion">
 </p>
@@ -14,7 +14,7 @@
   <a href="#run-locally"><img src="https://img.shields.io/badge/Run-Locally-111f32?style=for-the-badge&labelColor=0c1727" alt="Run Locally"></a>
 </p>
 
-FlowForge generates short market-state sequences from recorded BTCUSDT data and tests how closely a model can reproduce observed market behavior. The result is synthetic data evaluated on the behavior it captures, with distributional and temporal checks that go well beyond a plausible price trace.
+FlowForge generates short market-state sequences from recorded BTCUSDT data and tests how closely a model can reproduce observed market behavior. The result is synthetic data evaluated on the behavior it captures, with distributional and temporal checks that go well beyond a plausible price trace. It creates realistic synthetic order-book minutes from limited real recordings, so simulations can be tested without needing unlimited real data.
 
 
 <p align="center"><a href="https://faiyazenayet.github.io/FlowForge/docs/dashboard.html"><img src="docs/demo.gif?v=market-windows-20261113" alt="FlowForge demo"></a></p>
@@ -99,6 +99,10 @@ The table above brings together two recorded populations: the recorded bundle (d
 
 The diffusion result improves on the VAE in mean Wasserstein distance, and the held-out discriminator result shows how far that fidelity carries toward observations. The downstream direction task sits at the majority baseline level, which establishes a clear separation the design makes explicit: distributional fidelity and downstream predictive information measure different things, and FlowForge reports each one directly.
 
+## Depth benchmark findings
+
+Independently recorded BTCUSDT and ETHUSDT depth data, frozen causal splits, and a preregistered advancement gate produced a decisive comparison. Pooled composite on the Dec 21, 2026 validation day, lower better: causal retrieval 0.0480, flow matching 0.0660, chunk-copy 0.0896, transformer 0.1433. Flow beat chunk-copy on both symbols and beat the transformer in 10 of 10 paired seeds, with validity 0.0000 everywhere. Causal retrieval set the high bar, and both neural tracks returned the registered gate decision do_not_scale. Full findings, component diagnosis, diagnostic follow-up, and correction record: [docs/depth-findings.md](docs/depth-findings.md).
+
 ## Code and data
 
 `flowforge/data.py` owns window construction and split discipline. `flowforge/models.py` defines the VAE and DDPM. `flowforge/evaluate.py` owns the evaluation. `demo/` contains the compact recorded result bundle. `flowforge/bench/` is the registered Depth benchmark for BTC and ETH order-book generators, specified in `docs/depth-benchmark.md` with validation baseline scores in `examples/depth_benchmark_val_leaderboard.md`.
@@ -112,4 +116,4 @@ The diffusion result improves on the VAE in mean Wasserstein distance, and the h
 
 ## License
 
-[MIT](LICENSE). Third-party datasets, libraries and fonts retain their own terms.
+[Apache-2.0](LICENSE). Third-party datasets, libraries and fonts retain their own terms.
