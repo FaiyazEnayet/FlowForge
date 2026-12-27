@@ -1,0 +1,120 @@
+{
+  "crps_deterioration_vs_k32": 0.006356008201699792,
+  "digests": {
+    "amendment_registration": "28da13a4866876617ebd7a5d2caf5d5cd05ee94797cf539c86b103ab8cefcb06",
+    "stream_table": "4b8ec526abd1f73689c58417bf9d3bdb6caf9dcb2bed94019984b2415ed453d2",
+    "validation_code": "97b02347f71d0f509b96232b89317189f4770d9b5400c4c76e53411b97a50307"
+  },
+  "exact_duplicates": 0,
+  "gate": {
+    "gate_a": true,
+    "gate_b": false,
+    "gate_b_numeric": false,
+    "gate_c": false,
+    "outcome": "gate_a_confirmation_completed_benchmark",
+    "reasons_gate_a": [],
+    "reasons_gate_b_numeric": [
+      "pooled improvement over k32 below 3%",
+      "k32 interval includes zero",
+      "reversal over 1% against strongest wider comparator"
+    ],
+    "reasons_gate_b_resolution": [
+      "direct path reuse evidence not ruled out",
+      "development concentration mechanism not documented"
+    ],
+    "strongest_wider_energy": 1.5841531747541462,
+    "wider_reversal_ratio": 1.0203906850797888
+  },
+  "generated_windows_checked": 1766400,
+  "generator": "flow",
+  "k32_interval": [
+    -0.006825616559721326,
+    0.005282976739821635
+  ],
+  "negative_control_advantage": -0.00013868450314225012,
+  "notes": [
+    "Chunk-copy comparison is descriptive; no paired interval was returned, so no significance claim is made against chunk-copy.",
+    "December 21, 2026 was previously used for aggregate evaluation and checkpoint selection; this is prospective validation of a newly registered endpoint, not an independent holdout.",
+    "The original development F1 ETH trajectory-proximity clearance failure remains unresolved and disclosed in the technical report.",
+    "Aggregate verification checks the reported statistical calculation. It cannot establish that underlying windows or generated trajectories were produced correctly."
+  ],
+  "per_asset": {
+    "BTCUSDT": {
+      "chunk_copy": 1.5312306907195097,
+      "flow": 1.381099166448001,
+      "retrieval_k1": 2.7762624133820237,
+      "retrieval_k128": 1.3615843852832024,
+      "retrieval_k16": 1.4453025923906961,
+      "retrieval_k32": 1.396511964602444,
+      "retrieval_k4": 1.7177536227223913,
+      "retrieval_k64": 1.372512069964683,
+      "retrieval_k8": 1.545327388620177
+    },
+    "ETHUSDT": {
+      "chunk_copy": 1.9528578908369312,
+      "flow": 1.8518111200694105,
+      "retrieval_k1": 3.1897342642700846,
+      "retrieval_k128": 1.80672196422509,
+      "retrieval_k16": 1.8771992635331882,
+      "retrieval_k32": 1.8329510783232659,
+      "retrieval_k4": 2.1755253338064837,
+      "retrieval_k64": 1.8143992578961652,
+      "retrieval_k8": 1.977413442011266
+    }
+  },
+  "per_seed_improvement_primary": {
+    "0": 0.10255556368992169,
+    "1": 0.0876710079492643,
+    "2": 0.09060266675653861,
+    "3": 0.030542856613284264,
+    "4": 0.05336484834119126,
+    "5": 0.10139826519597928,
+    "6": 0.08099717110210602,
+    "7": 0.1237901849231422,
+    "8": 0.07734118570068671,
+    "9": 0.07447785363429682
+  },
+  "primary_comparator": "retrieval_k8",
+  "primary_intervals_by_block_minutes": {
+    "120": [
+      0.06985168188963266,
+      0.09543156911010216
+    ],
+    "30": [
+      0.07238449175726876,
+      0.0923829892414879
+    ],
+    "60": [
+      0.07037018068284588,
+      0.09498872021756499
+    ]
+  },
+  "reported_improvements": {
+    "chunk_copy": 0.07209297041661933,
+    "retrieval_k1": 0.45811061232610184,
+    "retrieval_k128": -0.020390685079788806,
+    "retrieval_k16": 0.026965092358559595,
+    "retrieval_k32": -0.0010674355290278825,
+    "retrieval_k4": 0.16961760957407157,
+    "retrieval_k64": -0.014433711491884882,
+    "retrieval_k8": 0.08227416039064106
+  },
+  "study": "FlowForge Study II prospective conditional validation, December 21, 2026",
+  "trajectory": {
+    "BTCUSDT": {
+      "cap": 0.05072463768115942,
+      "near_copy_fraction": 0.010373641304347826,
+      "real_near_copy_fraction": 0.010144927536231883
+    },
+    "ETHUSDT": {
+      "cap": 0.05072463768115942,
+      "near_copy_fraction": 0.019305932971014492,
+      "real_near_copy_fraction": 0.010144927536231883
+    }
+  },
+  "wider_comparators": [
+    "retrieval_k16",
+    "retrieval_k64",
+    "retrieval_k128"
+  ]
+}

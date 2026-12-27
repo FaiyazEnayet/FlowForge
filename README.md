@@ -99,6 +99,28 @@ The table above brings together two recorded populations: the recorded bundle (d
 
 The diffusion result improves on the VAE in mean Wasserstein distance, and the held-out discriminator result shows how far that fidelity carries toward observations. The downstream direction task sits at the majority baseline level, which establishes a clear separation the design makes explicit: distributional fidelity and downstream predictive information measure different things, and FlowForge reports each one directly.
 
+## Conditional fidelity findings
+
+FlowForge generates synthetic one-minute order-book trajectories conditioned on recent market observations and evaluates them against independently recorded BTCUSDT and ETHUSDT depth data. The benchmark measures aggregate distributional fidelity, conditional predictive accuracy, and sensitivity to incorrect conditioning, with a rectified flow model, a causal transformer, historical retrieval baselines, and paired block-bootstrap uncertainty estimates.
+
+In a controlled development experiment, reassigning generated forecasts to different market histories left the aggregate composite unchanged while conditional energy score deteriorated by 23.53%. The unconditional chunk-copy control changed by 0.07%.
+
+On a prospectively registered conditional validation endpoint, flow achieved 8.23% lower energy score than eight-neighbor causal retrieval across ten training seeds, with a reported paired 95% interval of 7.04% to 9.50%. Flow also scored 7.21% better than unconditional chunk-copy descriptively, with no significance claim for that comparison. The advantage disappeared against broader historical retrieval: the estimated difference against 32-neighbor retrieval was -0.11% with an interval spanning zero, and 128-neighbor retrieval achieved the lowest pooled energy score among the evaluated methods, ahead of flow by 2.04%.
+
+| Evaluation | Finding |
+|---|---|
+| Aggregate fidelity | Causal retrieval led the original neural comparison, pooled 0.0480 against flow 0.0660, both neural tracks do_not_scale |
+| Conditional energy against k8 | Flow improved by 8.23% |
+| Conditional energy against chunk-copy | Flow improved by 7.21% descriptively |
+| Conditional energy against k32 | -0.11%, interval spanning zero |
+| Conditional energy against k128 | Flow trailed by 2.04% |
+| Training-seed consistency | 10/10 positive against k8 |
+| Conditioning reassignment | Flow energy deteriorated by 23.53% in development |
+| Unconditional control | Energy changed by 0.07% under reassignment |
+| Trajectory diagnostics | Development F1 ETH concentration clearance failure remains unresolved |
+
+The validation day had previously been used for aggregate evaluation and checkpoint selection, so this is prospective validation of a newly registered endpoint, not an independent holdout. The reusable harness in `flowforge.evaluation` provides fair sampled and exact weighted energy scoring, CRPS, pairing destruction, causal retrieval saturation, and paired stratified segment-aware block bootstrap for other forecast generators. Full report: [docs/conditional-fidelity-report.md](docs/conditional-fidelity-report.md). Harness guide: [docs/conditional-evaluation.md](docs/conditional-evaluation.md). Published aggregate evidence can be reconciled with `python -m flowforge.evaluation.evidence docs/evidence/validation-aggregate.json`.
+
 ## Depth benchmark findings
 
 Independently recorded BTCUSDT and ETHUSDT depth data, frozen causal splits, and a preregistered advancement gate produced a decisive comparison. Pooled composite on the Dec 21, 2026 validation day, lower better: causal retrieval 0.0480, flow matching 0.0660, chunk-copy 0.0896, transformer 0.1433. Flow beat chunk-copy on both symbols and beat the transformer in 10 of 10 paired seeds, with validity 0.0000 everywhere. Causal retrieval set the high bar, and both neural tracks returned the registered gate decision do_not_scale. Full findings, component diagnosis, diagnostic follow-up, and correction record: [docs/depth-findings.md](docs/depth-findings.md).
