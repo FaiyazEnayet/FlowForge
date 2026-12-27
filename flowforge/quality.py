@@ -551,13 +551,15 @@ def windows_at_stride(chunk_dirs: list[str], stride: int,
     """
     if stride < 1:
         raise ValueError("stride must be at least 1 second")
-    xs, regimes, session_ids = [], [], []
+    xs, regimes, session_ids, segment_ids = [], [], [], []
+    segment_counter = 0
     for ci, chunk_dir in enumerate(chunk_dirs):
         quotes, trades = _load_chunk(chunk_dir)
         bars = _bars_from_chunk(quotes, trades)
         for seg in _segments(bars):
             if len(seg) < LOOKBACK + WINDOW:
                 continue
+            segment_counter += 1
             arr = seg[FEATURE_NAMES].to_numpy(dtype=np.float64)
             mid = seg["mid"].to_numpy(dtype=np.float64)
             spread = seg["spread_bps"].to_numpy(dtype=np.float64)
@@ -568,6 +570,7 @@ def windows_at_stride(chunk_dirs: list[str], stride: int,
                 xs.append(arr[start:start + WINDOW])
                 regimes.append([vol, sp])
                 session_ids.append(ci)
+                segment_ids.append(segment_counter)
     if not xs:
         raise ValueError("no windows built at this stride")
     x = (np.stack(xs) - feature_mean) / feature_std
@@ -577,6 +580,7 @@ def windows_at_stride(chunk_dirs: list[str], stride: int,
         "x": x.astype(np.float32),
         "regime": regime.astype(np.float32),
         "session_ids": np.asarray(session_ids, dtype=np.int64),
+        "segment_ids": np.asarray(segment_ids, dtype=np.int64),
         "stride": int(stride),
     }
 

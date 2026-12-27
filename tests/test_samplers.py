@@ -219,7 +219,7 @@ def test_stage3_flowforge_08_ddim_full_step_eta1_matches_ddpm():
     got = sample_ddim(m, r, nfe=10, eta=1.0, seed=3)
     assert got.shape == ref.shape
     assert torch.isfinite(got).all()
-    max_diff = float((got - ref).abs().max())
+    max_diff = float((got - ref).abs().max().detach())
     assert max_diff < 1e-4, f"max diff {max_diff}"
     # and it is not a vacuous match: a different seed differs
     other = sample_ddim(m, r, nfe=10, eta=1.0, seed=4)

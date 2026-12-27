@@ -328,7 +328,7 @@ def test_stage3_flowforge_03_default_models_unchanged():
         la = a.p_loss(x, r)
     with scoped_rng(3):
         lb = b.p_loss(x, r)
-    assert float(la) == float(lb)
+    assert float(la.detach()) == float(lb.detach())
     out_a = a.sample(r, seed=11)
     out_b = b.sample(r, seed=11)
     assert torch.equal(out_a, out_b)

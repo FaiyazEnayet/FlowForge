@@ -80,7 +80,9 @@ def test_stage3_flowforge_03_moving_block_respects_segment_breaks():
     x = _indexed_windows(10)
     # one session, two segments of five windows
     segments = np.array([0] * 5 + [1] * 5)
-    rs = MovingBlockResampler(x, block_len=4, segment_ids=segments)
+    rs = MovingBlockResampler(x, block_len=4,
+                              session_ids=np.zeros(10, dtype=np.int64),
+                              segment_ids=segments)
     gen, stats = rs.generate(16, seed=1)
     src = stats["source_indices"]
     for b in range(0, 16, 4):
@@ -92,7 +94,9 @@ def test_stage3_flowforge_03_moving_block_respects_segment_breaks():
 def test_stage3_flowforge_03_moving_block_rejects_oversized_block():
     x = _indexed_windows(6)
     segments = np.array([0] * 3 + [1] * 3)
-    rs = MovingBlockResampler(x, block_len=4, segment_ids=segments)
+    rs = MovingBlockResampler(x, block_len=4,
+                              session_ids=np.zeros(6, dtype=np.int64),
+                              segment_ids=segments)
     with pytest.raises(ValueError):
         rs.generate(4, seed=0)
 

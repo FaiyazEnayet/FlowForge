@@ -31,7 +31,8 @@ import time
 import numpy as np
 import torch
 
-from flowforge.baselines import MovingBlockResampler, VARBaseline
+from flowforge.baselines import (MovingBlockResampler, VARBaseline,
+                                 segment_ids_from_windows)
 from flowforge.data import (WINDOW, LOOKBACK, check_manifest_file,
                             ensure_publishable, load_dataset)
 from flowforge.evaluate import (discriminator_auc, marginal_table,
@@ -176,7 +177,11 @@ def main():
     # ---- baselines first (FL4): cheap, same protocol, timed ----
     print("\n=== baseline: moving-block resampler ===")
     t_b0 = time.time()
-    mbr = MovingBlockResampler(ds.train.x, block_len=4)
+    seg_train = segment_ids_from_windows(
+        ds.train.session_ids, ds.train.t_start, ds.train.t_end)
+    mbr = MovingBlockResampler(
+        ds.train.x, block_len=4, session_ids=ds.train.session_ids,
+        segment_ids=seg_train)
     gen_fit_mbr, _ = mbr.generate(len(fit_idx), seed=SEED)
     gen_score_mbr, stats_mbr = mbr.generate(len(score_idx), seed=SEED + 1)
     configs_by_name["baseline_moving_block"] = {"params": 0}
@@ -190,7 +195,9 @@ def main():
 
     print("\n=== baseline: VAR(2) ridge ===")
     t_b1 = time.time()
-    var = VARBaseline(order=2, ridge=1.0).fit(ds.train.x)
+    var = VARBaseline(order=2, ridge=1.0).fit(
+        ds.train.x, session_ids=ds.train.session_ids,
+        segment_ids=seg_train)
     gen_fit_var, _ = var.generate(len(fit_idx), ds.train.x, seed=SEED)
     gen_score_var, stats_var = var.generate(
         len(score_idx), ds.train.x, seed=SEED + 1)

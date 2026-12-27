@@ -20,6 +20,7 @@ train [0-5] / val [6] / test [7]).
 """
 
 import hashlib
+import pathlib
 import json
 import os
 
@@ -297,10 +298,10 @@ def test_converter_roundtrip_bit_identical_and_source_preserved(tmp_path):
     ds = _make_dataset()
     src = str(tmp_path / "legacy.npz")
     _write_old_format(ds, src, with_manifest=False)
-    before = hashlib.sha256(open(src, "rb").read()).hexdigest()
+    before = hashlib.sha256(pathlib.Path(src).read_bytes()).hexdigest()
     dst = str(tmp_path / "converted.npz")
     out = convert_legacy_dataset(src, dst)
-    after = hashlib.sha256(open(src, "rb").read()).hexdigest()
+    after = hashlib.sha256(pathlib.Path(src).read_bytes()).hexdigest()
     assert before == after, "converter rewrote the source archive"
     ds2 = load_dataset(dst)  # default loader, no legacy flag
     assert ds2.legacy is False

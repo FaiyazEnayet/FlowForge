@@ -91,7 +91,7 @@ Splits are session-disjoint: whole recording sessions go to train, validation, o
 
 The model metrics below come from the previous split policy, and the next full retrain brings them onto the current split, building on the comparison layer described here.
 
-The comparison layer is built for a rigorous headline comparison. Block resampling and the VAR baseline respect session and segment boundaries, so no copied block or fitted lag crosses a recording break, and every copied window traces back to a training index. Alongside the VAE, the DDPM also faces a regime-matched chunk-copy baseline (copy the training block whose regimes are closest to the target regimes, row by row) and a lightweight conditional autoregressive comparator. All of them are scored under identical test conditions with repeated seeds and full latency and cost accounting. Wasserstein differences, discriminator AUC, and downstream TSTR differences carry block-bootstrap intervals at several block lengths; with a single test session, those intervals provide within-session evidence, ready to extend across days as more sessions are recorded.
+The comparison layer is built for a rigorous headline comparison. Block resampling and the VAR baseline respect session and segment boundaries, so no copied block or fitted lag crosses a recording break, and every copied window traces back to a training index. Alongside the VAE, the DDPM also faces a regime-matched chunk-copy baseline (copy the training block whose regimes are closest to the target regimes, row by row) and a lightweight conditional autoregressive comparator. The legacy regime-matched reference uses offline block matching across multiple conditioning rows and is unsuitable for strictly causal per-query generation; the depth benchmark evaluates independent causal retrieval separately, and historical results produced before the tightened continuity checks retain their original provenance unless explicitly recomputed. All of them are scored under identical test conditions with repeated seeds and full latency and cost accounting. Wasserstein differences, discriminator AUC, and downstream TSTR differences carry block-bootstrap intervals at several block lengths; with a single test session, those intervals provide within-session evidence, ready to extend across days as more sessions are recorded.
 
 The table above brings together two recorded populations: the recorded bundle (demo/metrics.json) reports 937 / 199 / 198 windows from the earlier study, while 996 / 168 / 168 is the current split population. The two studies also used different DDPM capacities (221,767 versus 480,775 parameters), so each set of figures stands as its own study, reported side by side for reference.
 
@@ -99,9 +99,13 @@ The table above brings together two recorded populations: the recorded bundle (d
 
 The diffusion result improves on the VAE in mean Wasserstein distance, and the held-out discriminator result shows how far that fidelity carries toward observations. The downstream direction task sits at the majority baseline level, which establishes a clear separation the design makes explicit: distributional fidelity and downstream predictive information measure different things, and FlowForge reports each one directly.
 
+## Depth benchmark findings
+
+Independently recorded BTCUSDT and ETHUSDT depth data, frozen causal splits, and a preregistered advancement gate produced a decisive comparison. Pooled composite on the Dec 21, 2026 validation day, lower better: causal retrieval 0.0480, flow matching 0.0660, chunk-copy 0.0896, transformer 0.1433. Flow beat chunk-copy on both symbols and beat the transformer in 10 of 10 paired seeds, with validity 0.0000 everywhere. Causal retrieval set the high bar, and both neural tracks returned the registered gate decision do_not_scale. Full findings, component diagnosis, diagnostic follow-up, and correction record: [docs/depth-findings.md](docs/depth-findings.md).
+
 ## Code and data
 
-`flowforge/data.py` owns window construction and split discipline. `flowforge/models.py` defines the VAE and DDPM. `flowforge/evaluate.py` owns the evaluation. `demo/` contains the compact recorded result bundle.
+`flowforge/data.py` owns window construction and split discipline. `flowforge/models.py` defines the VAE and DDPM. `flowforge/evaluate.py` owns the evaluation. `demo/` contains the compact recorded result bundle. `flowforge/bench/` is the registered Depth benchmark for BTC and ETH order-book generators, specified in `docs/depth-benchmark.md` with validation baseline scores in `examples/depth_benchmark_val_leaderboard.md`.
 
 
 ## Limitations

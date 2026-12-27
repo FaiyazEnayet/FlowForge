@@ -14,10 +14,16 @@ no neural-network assumptions:
     then generates by simulating forward from a random training window
     start. Captures linear temporal dynamics.
 
-(c) RegimeMatchedChunkCopyBaseline: nonparametric, conditional. For a
-    run of target regimes, copies the training block whose regimes are
-    closest row by row. This is the honest conditional control: a
-    conditional generator must beat simply copying nearby real data.
+(c) RegimeMatchedChunkCopyBaseline: nonparametric, conditional,
+    offline batch matching. For a run of target regimes, copies the
+    training block whose regimes are closest row by row. Because a
+    whole block is matched against several target regime rows at
+    once, later target rows can change which block is retrieved for
+    earlier rows. That is acceptable for an offline conditional
+    control scored against a known target set, but it is not causal
+    per-query retrieval and must not be used where conditioning must
+    be prefix-invariant. The depth benchmark uses per-query causal
+    retrieval instead (flowforge/bench/baselines.py).
 
 (d) ConditionalARBaseline: parametric, conditional, lightweight. A
     per-timestep vector autoregression inside each window, with the
@@ -28,6 +34,11 @@ identities. A copied block never wraps across a session or segment
 boundary, VAR lag sequences are fitted only inside one valid session or
 segment, and every generation reports the training-window indices it
 came from, so the train-only origin of every output is checkable.
+Block retrieval with block_len above 1 requires explicit session or
+segment identities; without them it raises instead of silently
+treating the array as one continuous recording. Callers whose array
+genuinely is one continuous segment must say so with
+assume_single_segment=True.
 
 All baselines report sampling latency and peak memory alongside quality
 metrics, so quality is always weighed against compute cost. None of
@@ -153,6 +164,29 @@ def _segment_keys(n: int, session_ids=None, segment_ids=None) -> np.ndarray:
     return keys
 
 
+def _require_continuity(block_len, session_ids, segment_ids,
+                        assume_single_segment, continuity_ids=None):
+    """Refuse silent single-segment assumption for block retrieval.
+
+    Official paths must supply both session_ids and segment_ids
+    (session identity alone cannot prove no internal recovery gap
+    occurred), or one globally unique continuity_ids array encoding
+    both. assume_single_segment remains for declared fixtures.
+    """
+    if block_len <= 1 or assume_single_segment:
+        return
+    if continuity_ids is not None:
+        return
+    if session_ids is None or segment_ids is None:
+        raise ValueError(
+            "block retrieval with block_len > 1 requires both "
+            "session_ids and segment_ids (or globally unique "
+            "continuity_ids) so copied blocks cannot silently span "
+            "a recording or recovery boundary; pass "
+            "assume_single_segment=True only when the array is one "
+            "continuous segment")
+
+
 def segment_ids_from_windows(session_ids, t_start, t_end,
                              stride: int = 10) -> np.ndarray:
     """Segment identity per window from session and window times.
@@ -252,13 +286,19 @@ class MovingBlockResampler:
     kind = "unconditional"
 
     def __init__(self, x_train: np.ndarray, block_len: int = 4,
-                 session_ids=None, segment_ids=None):
+                 session_ids=None, segment_ids=None,
+                 assume_single_segment: bool = False,
+                 continuity_ids=None):
         self.block_len = _positive_int("block_len", block_len)
+        _require_continuity(self.block_len, session_ids, segment_ids,
+                            assume_single_segment, continuity_ids)
         self.x_train = _validate_windows("x_train", x_train)
         self.n = len(self.x_train)
         self.session_ids = session_ids
         self.segment_ids = segment_ids
-        self.keys_ = _segment_keys(self.n, session_ids, segment_ids)
+        self.keys_ = (np.asarray(continuity_ids)
+                      if continuity_ids is not None else
+                      _segment_keys(self.n, session_ids, segment_ids))
         self.valid_starts_ = _valid_block_starts(self.keys_,
                                                  self.block_len)
 
@@ -439,6 +479,12 @@ class RegimeMatchedChunkCopyBaseline:
     """Nonparametric conditional baseline: copy the training block
     whose regimes best match the target regimes, row by row.
 
+    Offline batch matching: each block is selected using several
+    target regime rows simultaneously, so later target rows can
+    change the block retrieved for earlier rows. This is not causal
+    per-query retrieval; do not use it where prefix invariance of
+    conditioning is required.
+
     Output row ``i`` is scored as conditioned on target regime
     ``i`` (cycling through the targets when more windows are asked
     for than targets supplied), so a copied block must match the
@@ -460,8 +506,11 @@ class RegimeMatchedChunkCopyBaseline:
     kind = "conditional"
 
     def __init__(self, x_train: np.ndarray, regimes_train: np.ndarray,
-                 block_len: int = 4, session_ids=None, segment_ids=None):
+                 block_len: int = 4, session_ids=None, segment_ids=None,
+                 assume_single_segment: bool = False):
         self.block_len = _positive_int("block_len", block_len)
+        _require_continuity(self.block_len, session_ids, segment_ids,
+                            assume_single_segment)
         self.x_train = _validate_windows("x_train", x_train)
         self.regimes_train = _validate_regimes("regimes_train",
                                                regimes_train)

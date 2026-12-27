@@ -23,7 +23,7 @@ def _synth_windows(n=200, seed=0):
 
 def test_block_resampler_shapes_and_stats():
     x = _synth_windows()
-    rs = MovingBlockResampler(x, block_len=4)
+    rs = MovingBlockResampler(x, block_len=4, assume_single_segment=True)
     gen, stats = rs.generate(50, seed=0)
     assert gen.shape == (50, 60, 7)
     assert np.isfinite(gen).all()
@@ -35,7 +35,7 @@ def test_block_resampler_shapes_and_stats():
 
 def test_block_resampler_reproducible():
     x = _synth_windows()
-    rs = MovingBlockResampler(x, block_len=4)
+    rs = MovingBlockResampler(x, block_len=4, assume_single_segment=True)
     g1, _ = rs.generate(20, seed=42)
     g2, _ = rs.generate(20, seed=42)
     assert np.array_equal(g1, g2)
@@ -44,7 +44,7 @@ def test_block_resampler_reproducible():
 def test_block_resampler_copies_training_windows():
     # Every generated window must exactly equal some training window.
     x = _synth_windows(n=50)
-    rs = MovingBlockResampler(x, block_len=3)
+    rs = MovingBlockResampler(x, block_len=3, assume_single_segment=True)
     gen, _ = rs.generate(30, seed=1)
     train_set = {x[i].tobytes() for i in range(len(x))}
     for i in range(len(gen)):
@@ -144,7 +144,7 @@ def _fitted_baselines():
     regimes = _tiny_regimes()
     return {
         "moving_block": (
-            MovingBlockResampler(x, block_len=2),
+            MovingBlockResampler(x, block_len=2, assume_single_segment=True),
             lambda b, n: b.generate(n, seed=0),
         ),
         "var": (
@@ -152,7 +152,7 @@ def _fitted_baselines():
             lambda b, n: b.generate(n, x, seed=0),
         ),
         "chunk_copy": (
-            RegimeMatchedChunkCopyBaseline(x, regimes, block_len=2),
+            RegimeMatchedChunkCopyBaseline(x, regimes, block_len=2, assume_single_segment=True),
             lambda b, n: b.generate(n, regimes[:2], seed=0),
         ),
         "conditional_ar": (
@@ -165,7 +165,7 @@ def _fitted_baselines():
 @pytest.mark.parametrize("block_len", [0, -1, True, 2.5])
 def test_moving_block_rejects_bad_block_len_at_construction(block_len):
     with pytest.raises(ValueError, match="^block_len must"):
-        MovingBlockResampler(_tiny_windows(), block_len=block_len)
+        MovingBlockResampler(_tiny_windows(), block_len=block_len, assume_single_segment=True)
 
 
 @pytest.mark.parametrize("block_len", [0, -1, True, 2.5])
@@ -180,13 +180,14 @@ def test_chunk_copy_rejects_nonfinite_regimes_train(bad):
     regimes = _tiny_regimes()
     regimes[3, 1] = bad
     with pytest.raises(ValueError, match="^regimes_train must"):
-        RegimeMatchedChunkCopyBaseline(_tiny_windows(), regimes, block_len=2)
+        RegimeMatchedChunkCopyBaseline(_tiny_windows(), regimes, block_len=2, assume_single_segment=True)
 
 
 @pytest.mark.parametrize("bad", [np.nan, np.inf, -np.inf])
 def test_chunk_copy_rejects_nonfinite_regimes_target(bad):
     baseline = RegimeMatchedChunkCopyBaseline(
-        _tiny_windows(), _tiny_regimes(), block_len=2)
+        _tiny_windows(), _tiny_regimes(), block_len=2,
+        assume_single_segment=True)
     target = _tiny_regimes(n=2)
     target[0, 0] = bad
     with pytest.raises(ValueError, match="^regimes_target must"):
@@ -210,7 +211,8 @@ def test_conditional_ar_rejects_nonfinite_regimes(bad):
 @pytest.mark.parametrize("width", [1, 3])
 def test_chunk_copy_rejects_regime_width_mismatch(width):
     baseline = RegimeMatchedChunkCopyBaseline(
-        _tiny_windows(), _tiny_regimes(width=2), block_len=2)
+        _tiny_windows(), _tiny_regimes(width=2), block_len=2,
+        assume_single_segment=True)
     with pytest.raises(ValueError, match="^regimes_target must"):
         baseline.generate(2, _tiny_regimes(n=2, width=width), seed=0)
 
@@ -229,9 +231,9 @@ def test_all_baselines_reject_nonfinite_windows(bad):
     x[2, 1, 0] = bad
     regimes = _tiny_regimes()
     with pytest.raises(ValueError, match="^x_train must"):
-        MovingBlockResampler(x, block_len=2)
+        MovingBlockResampler(x, block_len=2, assume_single_segment=True)
     with pytest.raises(ValueError, match="^x_train must"):
-        RegimeMatchedChunkCopyBaseline(x, regimes, block_len=2)
+        RegimeMatchedChunkCopyBaseline(x, regimes, block_len=2, assume_single_segment=True)
     with pytest.raises(ValueError, match="^x_train must"):
         VARBaseline(order=1).fit(x)
     with pytest.raises(ValueError, match="^x_train must"):
@@ -242,7 +244,7 @@ def test_baselines_reject_misshapen_windows():
     regimes = _tiny_regimes()
     for x in (np.zeros((8, 3)), np.zeros((0, 3, 2)), np.zeros((8, 0, 2))):
         with pytest.raises(ValueError, match="^x_train must"):
-            MovingBlockResampler(x, block_len=2)
+            MovingBlockResampler(x, block_len=2, assume_single_segment=True)
         with pytest.raises(ValueError, match="^x_train must"):
             VARBaseline(order=1).fit(x)
         with pytest.raises(ValueError, match="^x_train must"):
@@ -322,7 +324,7 @@ def test_chunk_copy_valid_path_source_indices_pinned():
     # Block 2 stands in for (1, 0): start 0 scores 1^2 + 10^2 = 101.
     x = np.arange(12, dtype=np.float64).reshape(6, 2, 1)
     regimes = np.array([[0.0], [10.0], [20.0], [30.0], [40.0], [50.0]])
-    baseline = RegimeMatchedChunkCopyBaseline(x, regimes, block_len=2)
+    baseline = RegimeMatchedChunkCopyBaseline(x, regimes, block_len=2, assume_single_segment=True)
     gen, stats = baseline.generate(
         4, np.array([[49.0], [0.0], [1.0], [0.0]]), seed=0)
     assert stats["source_indices"] == [2, 3, 0, 1]
@@ -342,7 +344,7 @@ def test_chunk_copy_matches_every_row_not_only_the_block_head():
         [[0.0], [10.0], [10.0], [10.0],
          [0.1], [0.1], [0.1], [0.1],
          [5.0], [5.0], [5.0], [5.0]])
-    baseline = RegimeMatchedChunkCopyBaseline(x, regimes, block_len=4)
+    baseline = RegimeMatchedChunkCopyBaseline(x, regimes, block_len=4, assume_single_segment=True)
     gen, stats = baseline.generate(4, np.zeros((4, 1)), seed=0)
     assert stats["source_indices"] == [4, 5, 6, 7]
     assert np.array_equal(gen, x[[4, 5, 6, 7]].astype(np.float32))
@@ -363,7 +365,7 @@ def test_chunk_copy_partial_final_block_and_target_cycling():
         [[0.0], [10.0], [10.0], [10.0],
          [0.1], [0.1], [0.1], [0.1],
          [5.0], [5.0], [5.0], [5.0]])
-    baseline = RegimeMatchedChunkCopyBaseline(x, regimes, block_len=4)
+    baseline = RegimeMatchedChunkCopyBaseline(x, regimes, block_len=4, assume_single_segment=True)
     gen, stats = baseline.generate(5, np.zeros((4, 1)), seed=0)
     assert gen.shape == (5, 2, 1)
     # First block as above; the one emitted row of the second block
@@ -378,3 +380,42 @@ def test_segment_ids_valid_path_pinned():
         [0, 0, 0, 1, 1], [0.0, 10.0, 100.0, 110.0, 120.0],
         [60.0, 70.0, 160.0, 170.0, 180.0], stride=10)
     assert seg.tolist() == [0, 0, 1, 2, 2]
+
+
+def test_block_retrieval_requires_continuity_metadata():
+    x = _synth_windows(n=20)
+    regimes = np.zeros((20, 2))
+    with pytest.raises(ValueError, match="requires both session_ids"):
+        RegimeMatchedChunkCopyBaseline(x, regimes, block_len=4)
+    with pytest.raises(ValueError, match="requires both session_ids"):
+        MovingBlockResampler(x, block_len=4)
+    # block_len=1 copies whole windows only, so no metadata needed.
+    RegimeMatchedChunkCopyBaseline(x, regimes, block_len=1)
+    MovingBlockResampler(x, block_len=1)
+
+
+def test_attractive_block_across_boundary_is_excluded():
+    # Two sessions of 6 windows. The regime-perfect 4-block starts
+    # at index 4 and spans the boundary at index 6; with identities
+    # supplied it must never be selected.
+    x = _synth_windows(n=12)
+    regimes = np.full((12, 1), 100.0)
+    regimes[4:8] = 0.0  # perfect match, but crosses the boundary
+    regimes[0:4] = 1.0
+    regimes[8:12] = 2.0
+    sessions = np.array([0] * 6 + [1] * 6)
+    # Session identity alone is no longer enough: an internal
+    # recovery gap would be invisible.
+    with pytest.raises(ValueError, match="requires both"):
+        RegimeMatchedChunkCopyBaseline(
+            x, regimes, block_len=4, session_ids=sessions)
+    baseline = RegimeMatchedChunkCopyBaseline(
+        x, regimes, block_len=4, session_ids=sessions,
+        segment_ids=np.zeros(12, dtype=np.int64))
+    assert 4 not in baseline.valid_starts_
+    assert 5 not in baseline.valid_starts_
+    _, stats = baseline.generate(4, np.zeros((4, 1)), seed=0)
+    source = stats["source_indices"]
+    assert len({sessions[i] for i in source}) == 1
+    # Best legal block is the last full block of session 0.
+    assert source == [2, 3, 4, 5]

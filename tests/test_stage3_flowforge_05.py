@@ -153,7 +153,7 @@ def test_stage3_flowforge_05_p_loss_objectives_finite():
     for obj in ("epsilon", "v", "x0"):
         m = BookDDPM(t_steps=10, objective=obj, run_id="p05-obj")
         loss = m.p_loss(xc, r)
-        assert torch.isfinite(loss) and float(loss) > 0
+        assert torch.isfinite(loss) and float(loss.detach()) > 0
         per = m.p_loss(xc, r, per_example=True)
         assert per.shape == (8,) and bool(torch.isfinite(per).all())
 
