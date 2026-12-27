@@ -1,0 +1,327 @@
+{
+  "amendment": "flowforge-study2-prospective-validation",
+  "approver": {
+    "access_approval_given": true,
+    "access_approval_scope": "commit amendment and manifest first, then one registered December 21, 2026 validation evaluation",
+    "access_approved_at": "2026-12-27T10:03:54-05:00",
+    "approval_of_draft_is_approval_of_access": false,
+    "explicit_access_approval_required": true,
+    "identity": "FaiyazEnayet",
+    "identity_type": "verified GitHub identity"
+  },
+  "comparators": {
+    "generator_scoring": "fair finite-ensemble estimator excluding self-pairs",
+    "mandatory_robustness_comparator": "retrieval_k32",
+    "negative_control": "chunk_copy",
+    "primary_comparator": "retrieval_k8",
+    "primary_endpoint": "eight-summary conditional energy score, lower is better",
+    "relative_improvement_definition": "I = 1 - flow_energy / retrieval_energy",
+    "retrieval_grid": [
+      1,
+      4,
+      8,
+      16,
+      32,
+      64,
+      128
+    ],
+    "retrieval_scoring": "exact finite uniform distribution over k nearest, never truncated to Monte Carlo sample count",
+    "secondary": [
+      "crps_per_dimension",
+      "reassignment_advantage",
+      "absolute_matched_and_reassigned_energy",
+      "diversity_nonzero_within_condition_variation",
+      "memorization_near_copy_diagnostics"
+    ],
+    "symbol_weighting": "equal",
+    "wider_grid": {
+      "failure_to_earn_gate_b": "ends automatic research advancement",
+      "reversal_exceeding_1pct_definition": "flow energy exceeds 1.01 times that comparator's energy",
+      "reversal_ratio_threshold": 1.01,
+      "strongest_wider_comparator_definition": "minimum-energy member of the fixed k16, k64 and k128 set",
+      "strongest_wider_comparator_set": [
+        16,
+        64,
+        128
+      ],
+      "superiority_over_retrieval_class_requires": "simultaneous inference across the registered grid"
+    }
+  },
+  "conditions_before_access": [
+    "original Phase 1 evidence, diagnostic evidence, and original clearance failure preserved unchanged",
+    "corrected stratified pooled bootstrap interval recorded before access, excludes zero in favorable direction, original Phase 1 numerical advancement requirements remain satisfied, originally reported interval labeled as resampling deviation",
+    "numerical gates fail closed: finite values, positive denominators, explicit warning and evidence fields, empty retained populations rejected, missing seed-symbol cells rejected, malformed probabilities and counts rejected, nonfinite rejected on serialization and ingestion",
+    "trajectory-based sensitivity recorded before access: positive both folds, at least 5% pooled vs k8, at least 50% queries retained per fold-symbol cell, at least 12 distinct hourly blocks retained per cell, no individual generated sample removal, otherwise inconclusive and condition not met",
+    "no material checkpoint, split, normalization or numerical defect, no compelling copied-trajectory explanation, remaining concentration classified and disclosed as unresolved conditional concentration, no novelty or non-memorization claim, original clearance failure remains failed",
+    "retrieval saturation grid and pairing-destruction experiment complete on development folds",
+    "amendment and manifest committed with timestamp before access and in agreement",
+    "explicit approval by FaiyazEnayet to access 2026-12-21 under this amendment given 2026-12-27T10:03:54-05:00, separate from approval of the draft and not implied by the revision",
+    "immutable run manifest records checkpoint digests, experiment identities, training steps, normalizer fingerprints, checkpoint rule branch, frozen random-stream table, 64 donor assignments and 50 reassignment permutations recorded separately, and code version before scoring"
+  ],
+  "date": "2026-12-27",
+  "document": "study2-validation-amendment.md",
+  "fit_scope": "summary standardization, retrieval pools, and support thresholds fit on training population exclusively",
+  "gates": {
+    "gate_a_confirmation": {
+      "chunk_copy_abs_advantage_max": 0.02,
+      "claim_limit_if_unresolved": "confirmation of predefined k8 endpoint only, elevated trajectory concentration unresolved and limits sample novelty conclusions, no unrestricted validation success",
+      "no_implementation_defect_or_compelling_copying_explanation": true,
+      "paired_95_ci_excludes_zero": true,
+      "pooled_improvement_over_k8_min": 0.05,
+      "positive_both_assets": true,
+      "positive_lower_95_bounds_block_minutes": [
+        30,
+        60,
+        120
+      ],
+      "positive_seeds_min_of_10": 8,
+      "trajectory_sensitivity_retains_registered_improvement": true,
+      "unresolved_concentration_may_remain_if_no_material_copying_explanation": true
+    },
+    "gate_b_exceptional": {
+      "asset_worse_than_k32_max": 0.02,
+      "both_validation_assets_pass_original_trajectory_proximity_thresholds": true,
+      "crps_deterioration_vs_k32_margin": 0.02,
+      "documented_investigation_explains_development_concentration_mechanism": true,
+      "effect": "threshold for considering substantial new research investment under separate registration and approval",
+      "larger_k_reversal_definition": "flow energy exceeds 1.01 times strongest wider comparator energy",
+      "larger_k_reversal_max": 0.01,
+      "no_evidence_development_anomaly_driven_by_direct_path_reuse": true,
+      "no_unexplained_exact_reproduction": true,
+      "numerical_pass_without_resolution": "record numerical Gate B conditions met, exceptional research advancement withheld due to unresolved trajectory concentration, no further research investment authorized",
+      "original_f1_eth_clearance_failure_disclosed_permanently": true,
+      "paired_95_ci_vs_k32_excludes_zero": true,
+      "pooled_improvement_over_k32_min": 0.03,
+      "requires_gate_a": true,
+      "resolution_of_material_trajectory_copy_concerns_required": true,
+      "strongest_wider_comparator_set": [
+        16,
+        64,
+        128
+      ],
+      "superiority_over_retrieval_class_requires_simultaneous_inference": true,
+      "trajectory_sensitivity_passes_development_and_validation": true
+    },
+    "gate_c_close": {
+      "conditions": [
+        "primary improvement over k8 below 0.05",
+        "paired 95% interval includes zero",
+        "improvement depends on single asset or fewer than 8 of 10 seeds",
+        "correctness or memorization issue invalidates advantage",
+        "compelling copying evidence established and not resolved"
+      ],
+      "wider_retrieval_eliminates_advantage_with_gate_a_pass": "Gate B failure ending automatic research advancement, completed benchmark and measurement study, not by itself a Gate C reversal"
+    }
+  },
+  "model": {
+    "checkpoint_rule": "Before validation access, select the largest training step for which complete eligible checkpoint files exist for all ten registered seeds. Selection uses checkpoint availability and registered identity only. If no common eligible training step exists, use the original selected checkpoints from the registered aggregate campaign. Record all file digests, experiment identities, training steps, normalizer fingerprints and the selection rule branch in the immutable run manifest.",
+    "checkpoint_rule_fixed_before_access": true,
+    "checkpoint_selection_inputs": [
+      "checkpoint availability",
+      "registered identity"
+    ],
+    "checkpoint_selection_must_not_consult": [
+      "Study II validation results",
+      "conditional endpoint results"
+    ],
+    "euler_steps": 20,
+    "fallback_branch_documentation": "if original selected checkpoints are used, document prior aggregate validation selection in run manifest",
+    "new_training_authorized": false,
+    "panel": "official ten-seed flow panel, original 8000-step campaign",
+    "run_manifest_checkpoint_fields": [
+      "file digests",
+      "experiment identities",
+      "training steps",
+      "normalizer fingerprints",
+      "selection rule branch"
+    ],
+    "seed_aggregation": "mean of independently scored per-seed results, no seed pooling into one ensemble",
+    "seeds": [
+      0,
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9
+    ]
+  },
+  "phase1": {
+    "diagnostic": {
+      "classification": "unresolved conditional concentration",
+      "clearance": "failed",
+      "clearance_failure_preserved_permanently": true,
+      "exact_duplicates": "0 among 444480 generated trajectories",
+      "novelty_or_non_memorization_claim_permitted": false,
+      "pairing_destruction": "aggregate composite unchanged under reassignment, flow conditional energy worsened 23.53% at full permutation",
+      "saturation": "flow +0.63% vs k32 pooled, -0.16% vs k64 pooled, -0.33% vs k128 pooled",
+      "sole_failure": "F1 ETH trajectory near-copy fraction 0.1945 against real reference 0.0101 and cap 0.0504",
+      "status": "complete on development data only",
+      "summary_space_sensitivity_pooled_improvement_over_k8": 0.0723
+    },
+    "exposure": "exploratory, previously exposed during diagnostics, pilot, and Study II",
+    "folds": [
+      "F1",
+      "F2"
+    ],
+    "green_gate_result": {
+      "corrected_interval_must_exclude_zero_favorable": true,
+      "corrected_stratified_pooled_interval_required_before_access": true,
+      "date": "2026-12-27",
+      "originally_reported_bootstrap_95_ci": [
+        0.0635,
+        0.0816
+      ],
+      "originally_reported_ci_status": "computed under pooled bootstrap resampling deviation, not the registered within-fold stratified interval, must not be quoted as registered interval",
+      "pooled_improvement_over_k8": 0.0725
+    },
+    "population": "development folds inside 2026-12-17 to 2026-12-20 training period",
+    "status_paragraph": "Phase 1 recorded a green development decision. A subsequent mandatory diagnostic failed its registered F1 ETH trajectory-proximity clearance criterion. A separate implementation audit identified a pooled bootstrap resampling deviation. The original evidence is preserved. Corrected inference and trajectory-based sensitivity results must be recorded before validation access. Any unresolved concentration limitation remains explicit throughout validation and publication."
+  },
+  "proceed_conditions": {
+    "amendment_manifest_and_approval_conditions_satisfied": true,
+    "approver": "FaiyazEnayet",
+    "corrected_stratified_pooled_interval_excludes_zero_favorable": true,
+    "no_compelling_copied_trajectory_explanation": true,
+    "no_material_checkpoint_split_normalization_or_numerical_defect": true,
+    "original_phase1_numerical_advancement_requirements_remain_satisfied": true,
+    "remaining_concentration_classified_and_disclosed": true,
+    "trajectory_sensitivity_retained_hourly_blocks_min_per_cell": 12,
+    "trajectory_sensitivity_retained_queries_min_fraction_per_cell": 0.5,
+    "trajectory_space_exclusion_pooled_improvement_over_k8_min": 0.05,
+    "trajectory_space_exclusion_positive_both_folds": true
+  },
+  "prohibited": [
+    "retraining",
+    "architecture or feature selection from validation scores",
+    "comparator promotion from validation scores",
+    "scoring-rule revision from validation scores",
+    "second evaluation under changed settings without a new amendment",
+    "describing 2026-12-21 as an independent holdout",
+    "claiming clearance passed or original clearance failure erased",
+    "novelty or non-memorization claim while concentration unresolved",
+    "general superiority over historical retrieval without simultaneous inference across registered grid"
+  ],
+  "quarantined": {
+    "authorized_by_this_amendment": false,
+    "dates_utc": [
+      "2026-12-24"
+    ]
+  },
+  "reporting": {
+    "development_and_validation_presented_separately": true,
+    "required_disclosures": [
+      "2026-12-21 previously used for aggregate evaluation and checkpoint selection",
+      "F1 and F2 exploratory and repeatedly exposed",
+      "original pooled interval computed under resampling deviation, replaced by corrected stratified inference",
+      "registered F1 ETH trajectory-proximity clearance criterion failed and remains failed",
+      "intervals conditional on observed recording period",
+      "unresolved conditional concentration where it remains"
+    ],
+    "results_reported_regardless_of_direction": true
+  },
+  "revision": {
+    "basis": "FIX FIRST diagnostic verdict section 4 exact amendment revisions",
+    "date": "2026-12-27",
+    "dec21_access_approval_implied": false,
+    "dec21_access_approved": true,
+    "dec21_access_approved_at": "2026-12-27T10:03:54-05:00",
+    "dec21_access_approver": "FaiyazEnayet",
+    "original_clearance_failure_preserved": true
+  },
+  "sampling": {
+    "donor_assignments": 64,
+    "donor_assignments_and_derangements_recorded_separately_before_access": true,
+    "donor_indexing": "donor generation indexes 64 donor assignments by sample slot 0 through 63, reassignment checks index 50 derangements separately, no cross-indexing",
+    "donor_samples_per_query_per_seed": 64,
+    "estimated_gpu_hours": "1 to 3, unmeasured",
+    "fixed_derangements": 50,
+    "historical_development_scores_regenerated_with_new_randomness": false,
+    "matched_samples_per_query_per_seed": 64,
+    "paired_noise_slot_by_slot": true,
+    "random_stream_clause": "Each sampling stream is uniquely identified by study, population, training seed, symbol, stream purpose and sample slot. Matched and donor generation share noise deliberately. All remaining stream identities must be unique. The 64 donor assignments and 50 reassignment permutations are generated and recorded separately before validation access.",
+    "stream_identity_tuple": [
+      "study",
+      "population",
+      "training seed",
+      "symbol",
+      "stream purpose",
+      "sample slot"
+    ],
+    "stream_table_frozen_in_run_manifest_before_scoring": true,
+    "stream_uniqueness_exception": "deliberate matched-versus-donor noise pairing only"
+  },
+  "sealed": {
+    "authorized_by_this_amendment": false,
+    "dates_utc": [
+      "2026-12-22",
+      "2026-12-23"
+    ],
+    "policy": "preserved even after Gate A, considered only after Gate B genuinely passes including trajectory-copy resolution or exceptional prospectively defined result, separate authorization and registration required"
+  },
+  "status": "approved_before_access_committed_before_access",
+  "stop_before_validation_if": [
+    "corrected inference invalidates primary development advancement result",
+    "trajectory-based sensitivity loses registered practical improvement threshold or is inconclusive on retained-population adequacy",
+    "confirmed implementation defect materially explains advantage",
+    "required investigation cannot be completed within bounded correction budget"
+  ],
+  "training_population": "2026-12-17 to 2026-12-20",
+  "uncertainty": {
+    "absent_stratum_zero_average_substitution_permitted": false,
+    "block_construction_respects": [
+      "session discontinuities",
+      "segment discontinuities"
+    ],
+    "block_length_sensitivity_requirement": "positive lower 95% bounds for pooled improvement over k8 at 30, 60 and 120 minutes",
+    "bootstrap_clause": "Bootstrap resampling preserves the registered population structure, asset synchronization, method pairing and seed pairing. Each required fold is resampled independently at its original block count. Block construction respects session and segment discontinuities. Empty required strata invalidate a replicate. The primary improvement is computed from equally weighted asset scores. All intervals are conditional on the observed evaluation period.",
+    "each_required_fold_resampled_independently_at_original_block_count": true,
+    "empty_required_strata_invalidate_replicate": true,
+    "grid_claims": "simultaneous inference required for superiority claims covering the full retrieval grid, including selection of strongest wider comparator",
+    "interval_scope": "conditional on observed recording period",
+    "method": "paired block bootstrap, stratified by required fold where folds exist, synchronized UTC blocks across assets, method pairing and seed pairing preserved",
+    "positive_lower_bounds_required_minutes": [
+      30,
+      60,
+      120
+    ],
+    "primary_block_minutes": 60,
+    "primary_improvement_weighting": "equally weighted asset scores, equal fold-symbol weighting for corrected Phase 1 pooled interval",
+    "replicates": 5000,
+    "resampling_scope": "inside validation day, never across segment discontinuities",
+    "segment_aware_block_construction": true,
+    "sensitivity_block_minutes": [
+      30,
+      120
+    ],
+    "stratified": true
+  },
+  "unresolved_concentration": {
+    "clause": "An unresolved trajectory-proximity warning does not automatically establish copying. Gate A may confirm the predefined k8 endpoint only when the trajectory-based sensitivity retains the registered improvement and no material copying explanation is established. Gate B additionally requires resolution of material trajectory-copy concerns across the development and validation evidence. A numerical pass without that resolution cannot authorize further research investment.",
+    "compelling_copying_evidence_withholds_gate_a": [
+      "unexplained exact training trajectory reproduction",
+      "confirmed checkpoint or indexing defect exposing training targets improperly",
+      "deterministic reproduction of substantial training subsequences beyond matched real-reference behavior",
+      "strong concentration accompanied by disappearance of registered advantage under frozen trajectory-based exclusion sensitivity"
+    ],
+    "failed_sensitivity_meaning": "demonstrates dependence on suspicious observations, does not independently prove memorization, sufficient to withhold advancement",
+    "original_clearance_failure": "failed and preserved permanently, not erased by cleaner validation result"
+  },
+  "validation": {
+    "access_approved": true,
+    "consumes_validation_decision_budget": 1,
+    "date_utc": "2026-12-21",
+    "description": "prospective validation of a newly registered endpoint on previously used validation data, not an independent holdout",
+    "endpoint_status": "conditional Study II endpoint not previously evaluated",
+    "evaluations_authorized": 1,
+    "prior_use": "aggregate benchmark evaluation and checkpoint selection",
+    "symbols": [
+      "BTCUSDT",
+      "ETHUSDT"
+    ],
+    "windows_per_symbol": 1380
+  }
+}
