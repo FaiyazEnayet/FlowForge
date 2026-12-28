@@ -2,7 +2,7 @@
 
 ## Result in one paragraph
 
-Flow beat k8 historical retrieval at every training fraction, consistent with the registered validation win of +8.23% against k8. Against the strongest comparator, k128, doubling the training population from 50% to 100% closed **0.24 percentage points** of the gap (95% interval [-0.41, +0.98] percentage points), against a registered green threshold of 3 percentage points. The decision is **yellow**: publish this exploratory result and close active modeling. No recording campaign is earned.
+Flow beat k8 historical retrieval at every training fraction, consistent with the registered validation win of +8.23% against k8. Against the strongest comparator, k128, doubling the training population from 50% to 100% closed **0.24 percentage points** of the gap (95% interval [-0.41, +0.98] percentage points), against a registered green threshold of 3 percentage points. 
 
 ## Design
 
