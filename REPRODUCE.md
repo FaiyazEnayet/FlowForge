@@ -324,3 +324,16 @@ CI runs the unit tests only. Full training (sweep + demo) is documented
 above with measured compute but not executed in CI. The shipped `demo/`
 bundle is the precomputed output; its provenance hashes let you verify
 it matches a documented run.
+
+## Study III aggregate evidence
+
+Published Study III aggregates live in `examples/study-iii/aggregates.json`, with the registered criteria and disposition in `examples/study-iii/decision.json`. Verify the arithmetic and decision with:
+
+```sh
+python scripts/verify_study_iii.py
+python -m pytest tests/test_study_iii_publication.py -q
+```
+
+The verifier requires exact equality for identities, counts, and categorical decisions. Recomputed continuous bootstrap endpoints may differ by at most 1e-12 in native ratio units, absolute with zero relative tolerance, to absorb floating-point differences across numerical library versions. Tolerance never applies to gate thresholds.
+
+Public aggregate evidence verifies arithmetic and gate consistency. Independently reproducing the complete bootstrap and scoring process requires the private per-query evidence. Raw recordings, per-query arrays, generated trajectories, checkpoints, and weights are not published. Dec 21, 2026 was not read by Study III, Dec 22-23 remains sealed, and Dec 24 remains quarantined.

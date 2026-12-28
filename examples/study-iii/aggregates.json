@@ -1,0 +1,184 @@
+{
+  "bootstrap_delta_128": {
+    "120": {
+      "blocks_per_fold": [
+        84,
+        87
+      ],
+      "ci95": [
+        -0.004666279992964461,
+        0.010098873774615035
+      ],
+      "point": 0.0024092412869269886,
+      "reps_attempted": 5000,
+      "reps_invalid_empty_stratum": 0,
+      "reps_undefined_ratio": 0,
+      "reps_valid": 5000
+    },
+    "30": {
+      "blocks_per_fold": [
+        120,
+        123
+      ],
+      "ci95": [
+        -0.0031589516426836993,
+        0.007993420365889348
+      ],
+      "point": 0.0024092412869272106,
+      "reps_attempted": 5000,
+      "reps_invalid_empty_stratum": 0,
+      "reps_undefined_ratio": 0,
+      "reps_valid": 5000
+    },
+    "60": {
+      "blocks_per_fold": [
+        96,
+        99
+      ],
+      "ci95": [
+        -0.00411518739119468,
+        0.009830059089319785
+      ],
+      "point": 0.0024092412869269886,
+      "reps_attempted": 5000,
+      "reps_invalid_empty_stratum": 0,
+      "reps_undefined_ratio": 0,
+      "reps_valid": 5000
+    }
+  },
+  "concentration": {
+    "cap": 0.05035971223021582,
+    "cap_exceedances": 47,
+    "cells": 60,
+    "cells_by_fraction": {
+      "100": 12,
+      "25": 24,
+      "50": 24
+    },
+    "exact_duplicates": 0,
+    "exceedances_by_fraction": {
+      "100": 9,
+      "25": 18,
+      "50": 20
+    },
+    "max_near_copy_fraction": 0.2921312949640288,
+    "retained_counts": {
+      "F1:BTCUSDT": 1370,
+      "F1:ETHUSDT": 1135,
+      "F2:BTCUSDT": 1369,
+      "F2:ETHUSDT": 1371
+    },
+    "total_counts": {
+      "F1:BTCUSDT": 1390,
+      "F1:ETHUSDT": 1390,
+      "F2:BTCUSDT": 1388,
+      "F2:ETHUSDT": 1388
+    }
+  },
+  "energies_by_fraction": {
+    "100": {
+      "chunk": 1.9218734609568593,
+      "flow": 1.7000206461224276,
+      "retrieval_k128": 1.6526136911512828,
+      "retrieval_k16": 1.7037388043507662,
+      "retrieval_k32": 1.668599673169385,
+      "retrieval_k64": 1.6554292189510136,
+      "retrieval_k8": 1.7875700352492963
+    },
+    "25": {
+      "chunk": 1.9271568560740195,
+      "flow": 1.7235979054469617,
+      "retrieval_k128": 1.7096501960213777,
+      "retrieval_k16": 1.7450770552617187,
+      "retrieval_k32": 1.703993125167854,
+      "retrieval_k64": 1.6947982163653963,
+      "retrieval_k8": 1.8330600207968837
+    },
+    "50": {
+      "chunk": 1.9210018637219215,
+      "flow": 1.724518846714056,
+      "retrieval_k128": 1.6725116149194794,
+      "retrieval_k16": 1.7231096642586645,
+      "retrieval_k32": 1.6840270112681615,
+      "retrieval_k64": 1.6699080015182728,
+      "retrieval_k8": 1.8036610369092683
+    }
+  },
+  "headline_validation": {
+    "ci95_60min": [
+      0.07037018068284588,
+      0.09498872021756499
+    ],
+    "comparator": "retrieval_k8",
+    "flow_energy": 1.6164551432587058,
+    "improvement": 0.08227416039064106,
+    "k8_energy": 1.7613704153157215,
+    "seeds_positive": "10/10"
+  },
+  "improvement_vs_k128_by_fraction": {
+    "100": -0.02868604757722859,
+    "25": -0.008158224096392663,
+    "50": -0.03109528886415558
+  },
+  "monte_carlo": {
+    "delta_16": -0.0018387190630624328,
+    "delta_64": -0.0013004136021159685,
+    "direction_same": true,
+    "move": 0.0005383054609464644
+  },
+  "notes": [
+    "Public aggregates verify arithmetic and gate consistency. Reproducing the full bootstrap and scoring requires the private per-query evidence.",
+    "Raw recordings, per-query arrays, generated trajectories, checkpoints and weights are not included."
+  ],
+  "primary": {
+    "ci95_60min": [
+      -0.00411518739119468,
+      0.009830059089319785
+    ],
+    "delta_128": 0.0024092412869269886,
+    "delta_32": 0.005213903448591184,
+    "delta_64": 0.0057664318370838075,
+    "early_delta_128": -0.022937064767762916,
+    "full_improvement_128": -0.02868604757722859,
+    "matched_exposure_delta_128": 0.0018954310872183466,
+    "raw_flow_improvement_50_to_100": 0.01420581783626651,
+    "retained_delta_128": 0.0024525028906210444,
+    "robustness_scale_delta_128": 0.0018822641911850901,
+    "scenario_value": -0.02687911661203335
+  },
+  "provenance": {
+    "pre_run_manifest_digest": "aac5adefb3ee364b144f0055e50aeda8bacea0312729525bee527b1f0d87652e",
+    "sendback_bytes": 4130442,
+    "sendback_sha256": "ca7a48a58394097f0c29f1ac012bcdf4bf262aaa3d470199c23c67dc0c796072"
+  },
+  "run": {
+    "budget_cap_seconds": 21600.0,
+    "budget_seconds": 11339.696202379011,
+    "checkpoint_digests": 90,
+    "dec21_read": false,
+    "sealed_dec22_23_touched": false,
+    "streams": 868,
+    "training_runs": 30
+  },
+  "schema": "flowforge-study-iii-aggregates-v1",
+  "study": "Study III: Data Efficiency of Conditional Generation and Historical Retrieval",
+  "subgroup_delta_128": {
+    "asset": {
+      "BTCUSDT": 0.0034263260843512278,
+      "ETHUSDT": 0.0014015216071494585
+    },
+    "fold": {
+      "F1": -0.007019679223463582,
+      "F2": 0.011675775818488665
+    },
+    "panel": {
+      "A": 0.002940118870302433,
+      "B": 0.001876349052685189
+    },
+    "seed": {
+      "0": 0.003134870564747483,
+      "1": 0.022982910070741935,
+      "2": -0.01889005677470834
+    }
+  }
+}

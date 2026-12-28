@@ -22,6 +22,52 @@ FlowForge generates short market-state sequences from recorded BTCUSDT data and 
 
 Useful synthetic market data preserves local behavior alongside distributional and temporal structure. The sequence explorer connects all three views, so marginal fidelity and market dynamics can be read together in one place. Real and generated windows are independently sampled and compared by their relative time offsets.
 
+## Research findings
+
+FlowForge generates synthetic one-minute sequences of limit order book dynamics conditioned on the preceding minute of market activity.
+
+On independently recorded BTCUSDT and ETHUSDT depth data, rectified flow improved conditional energy score by **8.23%** over the preregistered eight-neighbor historical retrieval baseline.
+
+- BTCUSDT improvement: **10.63%**
+- ETHUSDT improvement: **6.35%**
+- Positive improvement across **10 of 10 training seeds**
+- Paired 95% block-bootstrap interval: **[7.04%, 9.50%]**
+
+### Conditional fidelity
+
+Lower energy scores indicate better agreement with the observed conditional distribution of the evaluated market summaries.
+
+| Method | Conditional energy |
+|---|---:|
+| Historical retrieval, k=8 | 1.7614 |
+| Rectified flow | 1.6165 |
+
+The registered comparison passed. Wider retrieval neighborhoods remained competitive, with k64 and k128 achieving lower scores than flow.
+
+### What aggregate evaluation misses
+
+Reassigning generated windows to different conditioning queries left the original aggregate composite unchanged while worsening conditional energy by 23.53% in the development experiment.
+
+FlowForge includes reusable evaluation tools for measuring this difference, comparing retrieval neighborhoods, and estimating uncertainty with paired block bootstraps.
+
+### Data efficiency
+
+A separately registered 30-run experiment examined how performance changes with the amount of historical training data. Flow beat k8 retrieval at every training fraction.
+
+Doubling the training population from 50% to 100% improved flow energy by 1.42%. The relative gap against k128 retrieval closed by 0.24 percentage points, with a 95% interval of [-0.41, +0.98] percentage points.
+
+The experiment completed with a yellow decision under the registered criteria.
+
+### Scope and limitations
+
+The conditional validation day had previously been used for aggregate evaluation and checkpoint selection. Wider historical retrieval leads on the aggregate benchmark and at larger neighborhoods on conditional energy.
+
+Trajectory concentration exceeded the diagnostic cap in 47 of 60 learning-curve cells. Independent-period generalization and the mechanism behind this concentration remain unresolved.
+
+The sealed test period remains untouched.
+
+[Research findings](docs/research-findings.md) · [Learning-curve study](docs/study-iii.md) · [Evaluation methodology](docs/conditional-evaluation.md) · [Reproducibility](REPRODUCE.md)
+
 ## Explore
 
 - Select observed and generated windows independently and inspect them at a synchronized time cursor.
