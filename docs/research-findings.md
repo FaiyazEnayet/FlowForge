@@ -4,7 +4,7 @@
 
 **FlowForge improves conditional energy score by 8.23% over preregistered k8 historical retrieval on real BTC and ETH order-book data.** The improvement holds across both assets (BTCUSDT +10.63%, ETHUSDT +6.35%) and all ten validation seeds, with a paired 95% block-bootstrap interval of [7.04%, 9.50%] at 60-minute blocks. Lower energy is better: rectified flow scored 1.6165 against 1.7614 for eight-neighbor causal retrieval.
 
-A retrieval saturation study and a separately registered 30-run learning-curve experiment (Study III) characterize how performance changes with comparator strength and training-data availability. Wider retrieval neighborhoods achieve lower energy scores, and doubling the training population from 50% to 100% closed 0.24 percentage points of the gap against 128-neighbor retrieval (95% interval [-0.41, +0.98] percentage points). The registered decision is yellow: publish the exploratory result and close active modeling. No further recording campaign is earned by this evidence.
+A retrieval saturation study and a separately registered 30-run learning-curve experiment (Study III) characterize how performance changes with comparator strength and training-data availability. Wider retrieval neighborhoods achieve lower energy scores, and doubling the training population from 50% to 100% closed 0.24 percentage points of the gap against 128-neighbor retrieval (95% interval [-0.41, +0.98] percentage points).
 
 ## Abstract
 
