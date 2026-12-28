@@ -1,0 +1,58 @@
+{
+  "checks": {
+    "ci_excludes_zero": false,
+    "concentration_pass": false,
+    "delta_128_at_least_3pp": false,
+    "full_within_2pct_of_k128": false,
+    "k32_closure_positive": true,
+    "k64_closure_at_least_2pp": false,
+    "matched_exposure_at_least_1p5pp": false,
+    "mc_stable": true,
+    "positive_all_seeds": false,
+    "positive_both_assets": true,
+    "positive_both_folds": false,
+    "positive_both_panels": true,
+    "raw_flow_improvement_at_least_3pct": false,
+    "scenario_crosses_zero": false,
+    "shape_favorable_both_doublings": false
+  },
+  "disposition": "Publish the exploratory result and close active modeling. No recording campaign is earned.",
+  "failed_reasons": [
+    "delta_128_at_least_3pp",
+    "raw_flow_improvement_at_least_3pct",
+    "positive_both_folds",
+    "positive_all_seeds",
+    "ci_excludes_zero",
+    "k64_closure_at_least_2pp",
+    "shape_favorable_both_doublings",
+    "matched_exposure_at_least_1p5pp",
+    "full_within_2pct_of_k128",
+    "concentration_pass",
+    "scenario_crosses_zero"
+  ],
+  "gate": "yellow",
+  "observed": {
+    "ci95_60min": [
+      -0.00411518739119468,
+      0.009830059089319785
+    ],
+    "delta_128": 0.0024092412869269886,
+    "delta_32": 0.005213903448591184,
+    "delta_64": 0.0057664318370838075,
+    "full_improvement_128": -0.02868604757722859,
+    "matched_exposure_delta_128": 0.0018954310872183466,
+    "mc_move": 0.0005383054609464644,
+    "raw_flow_improvement": 0.01420581783626651,
+    "retained_delta_128": 0.0024525028906210444
+  },
+  "schema": "flowforge-study-iii-decision-v1",
+  "thresholds": {
+    "delta_128_min": 0.03,
+    "full_deficit_max": 0.02,
+    "k64_closure_min": 0.02,
+    "matched_exposure_min": 0.015,
+    "mc_move_max": 0.01,
+    "raw_flow_improvement_min": 0.03,
+    "retained_closure_min": 0.015
+  }
+}
