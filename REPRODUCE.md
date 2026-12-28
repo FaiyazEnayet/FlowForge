@@ -246,8 +246,8 @@ python examples/build_data.py \
 ```
 
 Writes:
-- `data/book_windows.npz` — standardized windows (gitignored)
-- `data/split_manifest.json` — chunk hashes + split assignment (committed)
+- `data/book_windows.npz`: standardized windows (gitignored)
+- `data/split_manifest.json`: chunk hashes + split assignment (committed)
 - `data/dataset_card.md`: sessions, hours, split tables, and the
   automatic temporal quality and effective-coverage section (committed)
 - `data/quality_report.json`: per-session quality audit and coverage
@@ -278,8 +278,8 @@ python examples/demo.py
 Trains the winning DDPM config (see `DDPM_*` at the top of
 `examples/demo.py`) and the VAE baseline on train, generates for val/test
 regimes, and prints the full report on test. Writes:
-- `runs/metrics.json` — all metrics, including `split_manifest_sha256`
-- `runs/eval_arrays.npz` — arrays for figures (gitignored)
+- `runs/metrics.json`: all metrics, including `split_manifest_sha256`
+- `runs/eval_arrays.npz`: arrays for figures (gitignored)
 
 ### 4. Freeze the demo bundle
 
@@ -288,8 +288,8 @@ python examples/build_demo.py
 ```
 
 Samples 64 real + 64 generated windows (seed 7) and writes:
-- `demo/demo.npz` — ships with the repo
-- `demo/metrics.json` — includes `provenance` with SHA256 of
+- `demo/demo.npz`: ships with the repo
+- `demo/metrics.json`: includes `provenance` with SHA256 of
   `runs/eval_arrays.npz` and `runs/metrics.json`, the split-manifest
   SHA, plus the DDPM config
 
