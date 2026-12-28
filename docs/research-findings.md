@@ -65,7 +65,7 @@ Development F1 ETH near-copy reached 19.45% against a 1.01% real reference; that
 
 ## 10. Conclusions
 
-FlowForge earns its headline: a learned conditional generator beating its preregistered k8 historical retrieval comparator by 8.23%, replicated in direction across development, validation, and every Study III training fraction. The same program shows exactly where that advantage ends, why aggregate evaluation misses conditional failure, and that more within-period data at this scale does not close the gap against wide retrieval fast enough to earn another recording campaign. Active modeling closes here. The evaluation harness, registered protocols, and aggregate evidence remain as the reusable contribution.
+A learned conditional generator beating its preregistered k8 historical retrieval comparator by 8.23%, replicated in direction across development, validation, and every Study III training fraction. The same program shows exactly where that advantage ends, why aggregate evaluation misses conditional failure, and that more within-period data at this scale does not close the gap against wide retrieval fast enough to earn another recording campaign. Active modeling closes here. The evaluation harness, registered protocols, and aggregate evidence remain as the reusable contribution.
 
 Reopening requires new evidence, not more compute: independently obtained, lawfully usable data showing at least 3 percentage points of closure against k128 with the remaining green conditions met, a bounded external collaboration with licensed data and a concrete hypothesis, or repeated external demand on the evaluation harness. The sealed Dec 22-23 period remains sealed under the existing registration, and Dec 24 remains quarantined.
 
