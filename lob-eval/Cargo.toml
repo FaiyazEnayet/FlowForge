@@ -1,0 +1,21 @@
+[package]
+name = "lob-eval"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+description = "Standalone limit-order-book evaluation engine matching FlowForge depth-metrics-v3 and conditional scoring definitions"
+repository = "https://github.com/FaiyazEnayet/FlowForge"
+
+[lib]
+name = "lob_eval"
+path = "src/lib.rs"
+
+[[bin]]
+name = "lob-eval"
+path = "src/main.rs"
+
+[dependencies]
+
+[profile.release]
+opt-level = 3
+lto = "thin"
