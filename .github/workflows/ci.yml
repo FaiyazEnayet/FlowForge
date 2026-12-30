@@ -21,3 +21,15 @@ jobs:
           if [ -f pyproject.toml ]; then pip install -e ".[dev]" 2>/dev/null || pip install -e .; fi
       - name: Run tests
         run: python -m pytest tests/ -q
+  lob-eval:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: lob-eval
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Run Rust unit tests
+        run: cargo test --locked
+      - name: Build release binary
+        run: cargo build --release --locked
