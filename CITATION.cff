@@ -13,8 +13,8 @@ authors:
     alias: FaiyazEnayet
 repository-code: "https://github.com/FaiyazEnayet/FlowForge"
 license: Apache-2.0
-version: 1.5.0
-date-released: 2026-11-20
+version: 1.6.0
+date-released: 2026-12-30
 keywords:
   - diffusion models
   - limit order book
