@@ -22,14 +22,14 @@ FlowForge generates short market-state sequences from recorded BTCUSDT data and 
 
 Useful synthetic market data preserves local behavior alongside distributional and temporal structure. The sequence explorer connects all three views, so marginal fidelity and market dynamics can be read together in one place. Real and generated windows are independently sampled and compared by their relative time offsets.
 
-### Rust `lob-eval` parity and throughput
+### `lob-eval` parity and throughput
 
-A standalone, zero-dependency Apache-2.0 Rust evaluation crate ([`lob-eval/`](lob-eval/README.md)) mirrors FlowForge's `depth-metrics-v3` scoring, conditional estimators, and segment-aware paired stratified block bootstrap. Recorded parity verification from [PR #102](https://github.com/FaiyazEnayet/FlowForge/pull/102) on 40 windows per side (60 steps x 12 features):
+A standalone, zero-dependency Apache-2.0 evaluation crate ([`lob-eval/`](lob-eval/README.md)) mirrors FlowForge's `depth-metrics-v3` scoring, conditional estimators, and segment-aware paired stratified block bootstrap. Recorded parity verification from [PR #102](https://github.com/FaiyazEnayet/FlowForge/pull/102) on 40 windows per side (60 steps x 12 features):
 
-| Implementation | Time (40 windows/side) | Throughput | Max abs error vs Python |
+| Implementation | Time (40 windows/side) | Throughput | Max abs error vs reference |
 | :--- | ---: | ---: | ---: |
-| Python (`flowforge.bench.metrics.score_windows`) | 8.612 ms | - | reference |
-| Rust (`lob-eval`, compute-only) | 2.724 ms | 1.76M rows/sec | `1.83e-15` (tol `1e-10`) |
+| Reference (`flowforge.bench.metrics.score_windows`) | 8.612 ms | - | reference |
+| `lob-eval` (compute-only) | 2.724 ms | 1.76M rows/sec | `1.83e-15` (tol `1e-10`) |
 
 ```sh
 cd lob-eval && cargo test --locked && cargo build --release --locked
@@ -117,7 +117,7 @@ Flow matching and the history-conditioned DDPM show no measured W1 difference fr
 
 ## Updating this project
 
-Dashboard source language: **Python**. Generator: `examples/build_dashboard.py`. The local interactive output is `docs/dashboard.html`.
+Generator: `examples/build_dashboard.py`. The local interactive output is `docs/dashboard.html`.
 
 ## Run locally
 
