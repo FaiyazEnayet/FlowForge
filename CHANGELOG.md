@@ -1,6 +1,8 @@
 # Changelog
 
 ## Unreleased
+
+## [v1.6.0] - 2026-12-30
 ### Added
 - Conditional generation findings and Study III evidence package (`docs/research-findings.md`, `docs/study-iii.md`, `docs/figures/`, `examples/study-iii/`, `scripts/verify_study_iii.py`, `tests/test_study_iii_publication.py`, README, REPRODUCE.md): rectified flow improved conditional energy score by 8.23% over the preregistered k8 historical retrieval comparator on independently recorded BTCUSDT and ETHUSDT depth data, positive across both assets and 10 of 10 validation seeds, paired 95% interval [7.04%, 9.50%]. The separately registered 30-run learning-curve experiment found flow ahead of k8 at every training fraction, with doubling from 50% to 100% improving flow energy by 1.42% and closing 0.24 percentage points of the gap against k128 retrieval, a yellow decision under the registered criteria. Published aggregate evidence and a verifier with a documented 1e-12 absolute tolerance for recomputed bootstrap endpoints make the arithmetic and decision independently checkable. Wider retrieval, trajectory concentration in 47 of 60 cells, and unresolved independent-period generalization are reported with the headline. Sealed test untouched, Dec 24 quarantined, no raw data, per-query arrays, generated trajectories, or weights included, no version bump.
 
