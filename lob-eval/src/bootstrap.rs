@@ -132,7 +132,9 @@ pub fn paired_stratified_bootstrap(
         return Err(EvalError::EmptyInput("strata"));
     }
     if reps == 0 {
-        return Err(EvalError::InvalidParameter("reps must be positive".to_string()));
+        return Err(EvalError::InvalidParameter(
+            "reps must be positive".to_string(),
+        ));
     }
     let mut comp_names: Option<Vec<String>> = None;
     let mut prepared = Vec::with_capacity(strata.len());

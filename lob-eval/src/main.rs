@@ -5,7 +5,9 @@ use std::path::Path;
 use std::process;
 use std::time::Instant;
 
-use lob_eval::bootstrap::{block_summary, paired_stratified_bootstrap, segment_aware_blocks, StratumInput};
+use lob_eval::bootstrap::{
+    block_summary, paired_stratified_bootstrap, segment_aware_blocks, StratumInput,
+};
 use lob_eval::csv_io::load_windows_csv;
 use lob_eval::depth_metrics::{score_windows, WindowScoreReport};
 use lob_eval::error::{EvalError, EvalResult};
@@ -95,7 +97,10 @@ fn report_to_json(r: &WindowScoreReport) -> JsonValue {
         "temporal_per_series".to_string(),
         map_to_json(&r.temporal_per_series),
     );
-    detail.insert("conditional_components".to_string(), JsonValue::Object(cond));
+    detail.insert(
+        "conditional_components".to_string(),
+        JsonValue::Object(cond),
+    );
     detail.insert("validity_rates".to_string(), map_to_json(&r.validity_rates));
     detail.insert(
         "physical_consistency".to_string(),
@@ -133,9 +138,13 @@ fn cmd_score(args: &[String]) -> EvalResult<()> {
             "--steps" => {
                 steps = args
                     .get(i + 1)
-                    .ok_or_else(|| EvalError::InvalidParameter("missing --steps value".to_string()))?
+                    .ok_or_else(|| {
+                        EvalError::InvalidParameter("missing --steps value".to_string())
+                    })?
                     .parse()
-                    .map_err(|_| EvalError::InvalidParameter("invalid --steps integer".to_string()))?;
+                    .map_err(|_| {
+                        EvalError::InvalidParameter("invalid --steps integer".to_string())
+                    })?;
                 i += 2;
             }
             other => {
@@ -145,7 +154,8 @@ fn cmd_score(args: &[String]) -> EvalResult<()> {
             }
         }
     }
-    let real_p = real_path.ok_or_else(|| EvalError::InvalidParameter("missing --real".to_string()))?;
+    let real_p =
+        real_path.ok_or_else(|| EvalError::InvalidParameter("missing --real".to_string()))?;
     let gen_p = gen_path.ok_or_else(|| EvalError::InvalidParameter("missing --gen".to_string()))?;
     let real = load_windows_any(Path::new(&real_p), steps)?;
     let gen = load_windows_any(Path::new(&gen_p), steps)?;
@@ -167,9 +177,13 @@ fn cmd_summary(args: &[String]) -> EvalResult<()> {
             "--steps" => {
                 steps = args
                     .get(i + 1)
-                    .ok_or_else(|| EvalError::InvalidParameter("missing --steps value".to_string()))?
+                    .ok_or_else(|| {
+                        EvalError::InvalidParameter("missing --steps value".to_string())
+                    })?
                     .parse()
-                    .map_err(|_| EvalError::InvalidParameter("invalid --steps integer".to_string()))?;
+                    .map_err(|_| {
+                        EvalError::InvalidParameter("invalid --steps integer".to_string())
+                    })?;
                 i += 2;
             }
             other => {
@@ -183,29 +197,56 @@ fn cmd_summary(args: &[String]) -> EvalResult<()> {
     let ws = load_windows_any(Path::new(&p), steps)?;
     let s = summarize_lob(&ws)?;
     let mut obj = BTreeMap::new();
-    obj.insert("n_windows".to_string(), JsonValue::Number(s.n_windows as f64));
+    obj.insert(
+        "n_windows".to_string(),
+        JsonValue::Number(s.n_windows as f64),
+    );
     obj.insert("steps".to_string(), JsonValue::Number(s.steps as f64));
-    obj.insert("mean_log_mid_return_bps".to_string(), num_or_null(s.mean_log_mid_return_bps));
-    obj.insert("std_log_mid_return_bps".to_string(), num_or_null(s.std_log_mid_return_bps));
-    obj.insert("mean_spread_bps".to_string(), num_or_null(s.mean_spread_bps));
+    obj.insert(
+        "mean_log_mid_return_bps".to_string(),
+        num_or_null(s.mean_log_mid_return_bps),
+    );
+    obj.insert(
+        "std_log_mid_return_bps".to_string(),
+        num_or_null(s.std_log_mid_return_bps),
+    );
+    obj.insert(
+        "mean_spread_bps".to_string(),
+        num_or_null(s.mean_spread_bps),
+    );
     obj.insert("p95_spread_bps".to_string(), num_or_null(s.p95_spread_bps));
-    obj.insert("mean_imbalance5".to_string(), num_or_null(s.mean_imbalance5));
-    obj.insert("mean_abs_imbalance5".to_string(), num_or_null(s.mean_abs_imbalance5));
-    obj.insert("zero_return_fraction".to_string(), num_or_null(s.zero_return_fraction));
-    obj.insert("mean_signed_volume_ratio".to_string(), num_or_null(s.mean_signed_volume_ratio));
+    obj.insert(
+        "mean_imbalance5".to_string(),
+        num_or_null(s.mean_imbalance5),
+    );
+    obj.insert(
+        "mean_abs_imbalance5".to_string(),
+        num_or_null(s.mean_abs_imbalance5),
+    );
+    obj.insert(
+        "zero_return_fraction".to_string(),
+        num_or_null(s.zero_return_fraction),
+    );
+    obj.insert(
+        "mean_signed_volume_ratio".to_string(),
+        num_or_null(s.mean_signed_volume_ratio),
+    );
     obj.insert(
         "implied_imbalance5_abs_err_mean".to_string(),
         num_or_null(s.implied_imbalance5_abs_err_mean),
     );
-    obj.insert("microprice_tilt_mean".to_string(), num_or_null(s.microprice_tilt_mean));
+    obj.insert(
+        "microprice_tilt_mean".to_string(),
+        num_or_null(s.microprice_tilt_mean),
+    );
     println!("{}", JsonValue::Object(obj).to_json_string());
     Ok(())
 }
 
 fn cmd_conditional(args: &[String]) -> EvalResult<()> {
-    let input = args
-        .first()
-        .ok_or_else(|| EvalError::InvalidParameter("usage: lob-eval conditional <input.json>".to_string()))?;
+    let input = args.first().ok_or_else(|| {
+        EvalError::InvalidParameter("usage: lob-eval conditional <input.json>".to_string())
+    })?;
     let text = fs::read_to_string(input)?;
     let val = parse_json(&text)?;
     let obj = val.as_object()?;
@@ -275,14 +316,22 @@ fn cmd_conditional(args: &[String]) -> EvalResult<()> {
 }
 
 fn cmd_bootstrap(args: &[String]) -> EvalResult<()> {
-    let input = args
-        .first()
-        .ok_or_else(|| EvalError::InvalidParameter("usage: lob-eval bootstrap <input.json>".to_string()))?;
+    let input = args.first().ok_or_else(|| {
+        EvalError::InvalidParameter("usage: lob-eval bootstrap <input.json>".to_string())
+    })?;
     let text = fs::read_to_string(input)?;
     let val = parse_json(&text)?;
     let obj = val.as_object()?;
-    let reps = obj.get("reps").map(|v| v.as_usize()).transpose()?.unwrap_or(2000);
-    let seed = obj.get("seed").map(|v| v.as_usize()).transpose()?.unwrap_or(0) as u64;
+    let reps = obj
+        .get("reps")
+        .map(|v| v.as_usize())
+        .transpose()?
+        .unwrap_or(2000);
+    let seed = obj
+        .get("seed")
+        .map(|v| v.as_usize())
+        .transpose()?
+        .unwrap_or(0) as u64;
 
     let strata_vals = obj
         .get("strata")
@@ -344,12 +393,24 @@ fn cmd_bootstrap(args: &[String]) -> EvalResult<()> {
         let keys = segment_aware_blocks(&ts_v, &seg_v, bm.as_f64()?)?;
         let bs = block_summary(&keys)?;
         let mut bs_obj = BTreeMap::new();
-        bs_obj.insert("n_blocks".to_string(), JsonValue::Number(bs.n_blocks as f64));
-        bs_obj.insert("min_queries".to_string(), JsonValue::Number(bs.min_queries as f64));
+        bs_obj.insert(
+            "n_blocks".to_string(),
+            JsonValue::Number(bs.n_blocks as f64),
+        );
+        bs_obj.insert(
+            "min_queries".to_string(),
+            JsonValue::Number(bs.min_queries as f64),
+        );
         bs_obj.insert("median_queries".to_string(), num_or_null(bs.median_queries));
         bs_obj.insert("mean_queries".to_string(), num_or_null(bs.mean_queries));
-        bs_obj.insert("max_queries".to_string(), JsonValue::Number(bs.max_queries as f64));
-        bs_obj.insert("singleton_blocks".to_string(), JsonValue::Number(bs.singleton_blocks as f64));
+        bs_obj.insert(
+            "max_queries".to_string(),
+            JsonValue::Number(bs.max_queries as f64),
+        );
+        bs_obj.insert(
+            "singleton_blocks".to_string(),
+            JsonValue::Number(bs.singleton_blocks as f64),
+        );
         bs_obj.insert(
             "singleton_query_fraction".to_string(),
             num_or_null(bs.singleton_query_fraction),
@@ -417,7 +478,10 @@ fn cmd_bench(args: &[String]) -> EvalResult<()> {
     let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
     let total_rows = (real.total_rows() + gen.total_rows()) as f64;
     let mut obj = BTreeMap::new();
-    obj.insert("n_windows_per_side".to_string(), JsonValue::Number(n_windows as f64));
+    obj.insert(
+        "n_windows_per_side".to_string(),
+        JsonValue::Number(n_windows as f64),
+    );
     obj.insert("steps".to_string(), JsonValue::Number(WINDOW_STEPS as f64));
     obj.insert("elapsed_ms".to_string(), num_or_null(elapsed_ms));
     obj.insert(

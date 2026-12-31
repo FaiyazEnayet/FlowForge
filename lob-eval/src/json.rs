@@ -57,7 +57,9 @@ impl JsonValue {
     pub fn as_usize(&self) -> EvalResult<usize> {
         let v = self.as_i64()?;
         if v < 0 {
-            return Err(EvalError::ParseError(format!("expected non-negative integer, got {v}")));
+            return Err(EvalError::ParseError(format!(
+                "expected non-negative integer, got {v}"
+            )));
         }
         Ok(v as usize)
     }
@@ -303,10 +305,13 @@ impl<'a> Parser<'a> {
                     };
                     let end = start + width;
                     if end > self.bytes.len() {
-                        return Err(EvalError::ParseError("truncated UTF-8 sequence".to_string()));
+                        return Err(EvalError::ParseError(
+                            "truncated UTF-8 sequence".to_string(),
+                        ));
                     }
-                    let s = std::str::from_utf8(&self.bytes[start..end])
-                        .map_err(|_| EvalError::ParseError("invalid UTF-8 in string".to_string()))?;
+                    let s = std::str::from_utf8(&self.bytes[start..end]).map_err(|_| {
+                        EvalError::ParseError("invalid UTF-8 in string".to_string())
+                    })?;
                     out.push_str(s);
                     self.pos = end;
                 }
@@ -317,7 +322,9 @@ impl<'a> Parser<'a> {
 
     fn parse_hex4(&mut self) -> EvalResult<u32> {
         if self.pos + 4 > self.bytes.len() {
-            return Err(EvalError::ParseError("truncated unicode escape".to_string()));
+            return Err(EvalError::ParseError(
+                "truncated unicode escape".to_string(),
+            ));
         }
         let s = std::str::from_utf8(&self.bytes[self.pos..self.pos + 4])
             .map_err(|_| EvalError::ParseError("invalid unicode escape".to_string()))?;
