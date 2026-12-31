@@ -190,6 +190,17 @@ cd .. && python3 scripts/verify_lob_eval_parity.py
 `flowforge/data.py` owns window construction and split discipline. `flowforge/models.py` defines the VAE and DDPM. `flowforge/evaluate.py` owns the evaluation. `demo/` contains the compact recorded result bundle. `flowforge/bench/` is the registered Depth benchmark for BTC and ETH order-book generators, specified in `docs/depth-benchmark.md` with validation baseline scores in `examples/depth_benchmark_val_leaderboard.md`.
 
 
+## Package
+
+Run FlowForge from the published container image `ghcr.io/faiyazenayet/flowforge` or download the standalone `lob-eval` binary and crate archive from the [`v1.6.0` release](https://github.com/FaiyazEnayet/FlowForge/releases/tag/v1.6.0).
+
+```sh
+docker pull ghcr.io/faiyazenayet/flowforge:latest
+docker run --rm ghcr.io/faiyazenayet/flowforge:latest --help
+```
+
+Read the full [package manual](PACKAGE.md) for registry authentication, `lob-eval` release assets, and source builds.
+
 ## Limitations
 
 - The sample covers a focused BTCUSDT recording period and top-of-book data, which together define the current scope.
