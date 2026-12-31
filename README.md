@@ -22,8 +22,6 @@ FlowForge generates short market-state sequences from recorded BTCUSDT data and 
 
 Useful synthetic market data preserves local behavior alongside distributional and temporal structure. The sequence explorer connects all three views, so marginal fidelity and market dynamics can be read together in one place. Real and generated windows are independently sampled and compared by their relative time offsets.
 
-![Marginal fidelity against the VAE baseline](docs/results.png?v=market-windows-20261113)
-
 ## Research findings
 
 FlowForge generates synthetic one-minute sequences of limit order book dynamics conditioned on the preceding minute of market activity.
@@ -89,6 +87,8 @@ Top-of-book quotes and signed trade flow become standardized windows. A regime-c
 | Mean Wasserstein distance | DDPM 0.276; VAE 0.536 |
 | Held-out discriminator AUC | DDPM 0.669; VAE 0.937 |
 | Downstream direction task | DDPM-trained accuracy 0.626, equal to the majority baseline; VAE-trained 0.409 |
+
+![Marginal fidelity against the VAE baseline](docs/results.png?v=market-windows-20261113)
 
 ### Model-family comparison (expanded corpus)
 
