@@ -22,19 +22,7 @@ FlowForge generates short market-state sequences from recorded BTCUSDT data and 
 
 Useful synthetic market data preserves local behavior alongside distributional and temporal structure. The sequence explorer connects all three views, so marginal fidelity and market dynamics can be read together in one place. Real and generated windows are independently sampled and compared by their relative time offsets.
 
-### `lob-eval` parity and throughput
-
-A standalone, zero-dependency Apache-2.0 evaluation crate ([`lob-eval/`](lob-eval/README.md)) mirrors FlowForge's `depth-metrics-v3` scoring, conditional estimators, and segment-aware paired stratified block bootstrap. Recorded parity verification from [PR #102](https://github.com/FaiyazEnayet/FlowForge/pull/102) on 40 windows per side (60 steps x 12 features):
-
-| Implementation | Time (40 windows/side) | Throughput | Max abs error vs reference |
-| :--- | ---: | ---: | ---: |
-| Reference (`flowforge.bench.metrics.score_windows`) | 8.612 ms | - | reference |
-| `lob-eval` (compute-only) | 2.724 ms | 1.76M rows/sec | `1.83e-15` (tol `1e-10`) |
-
-```sh
-cd lob-eval && cargo test --locked && cargo build --release --locked
-cd .. && python3 scripts/verify_lob_eval_parity.py
-```
+![Marginal fidelity against the VAE baseline](docs/results.png?v=market-windows-20261113)
 
 ## Research findings
 
@@ -155,8 +143,6 @@ The comparison layer is built for a rigorous headline comparison. Block resampli
 
 The table above brings together two recorded populations: the recorded bundle (demo/metrics.json) reports 937 / 199 / 198 windows from the earlier study, while 996 / 168 / 168 is the current split population. The two studies also used different DDPM capacities (221,767 versus 480,775 parameters), so each set of figures stands as its own study, reported side by side for reference.
 
-![Marginal fidelity against the VAE baseline](docs/results.png?v=market-windows-20261113)
-
 The diffusion result improves on the VAE in mean Wasserstein distance, and the held-out discriminator result shows how far that fidelity carries toward observations. The downstream direction task sits at the majority baseline level, which establishes a clear separation the design makes explicit: distributional fidelity and downstream predictive information measure different things, and FlowForge reports each one directly.
 
 ## Conditional fidelity findings
@@ -184,6 +170,20 @@ The validation day had previously been used for aggregate evaluation and checkpo
 ## Depth benchmark findings
 
 Independently recorded BTCUSDT and ETHUSDT depth data, frozen causal splits, and a preregistered advancement gate produced a decisive comparison. Pooled composite on the Dec 21, 2026 validation day, lower better: causal retrieval 0.0480, flow matching 0.0660, chunk-copy 0.0896, transformer 0.1433. Flow beat chunk-copy on both symbols and beat the transformer in 10 of 10 paired seeds, with validity 0.0000 everywhere. Causal retrieval set the high bar, and both neural tracks returned the registered gate decision do_not_scale. Full findings, component diagnosis, diagnostic follow-up, and correction record: [docs/depth-findings.md](docs/depth-findings.md).
+
+### `lob-eval` parity and throughput
+
+A standalone, zero-dependency Apache-2.0 evaluation crate ([`lob-eval/`](lob-eval/README.md)) mirrors FlowForge's `depth-metrics-v3` scoring, conditional estimators, and segment-aware paired stratified block bootstrap. Recorded parity verification on 40 windows per side (60 steps x 12 features):
+
+| Engine | Time | Throughput | Max abs error |
+| :--- | ---: | ---: | ---: |
+| Reference (`score_windows`) | 8.612 ms | - | reference |
+| `lob-eval` (compute-only) | 2.724 ms | 1.76M rows/sec | `1.83e-15` (tol `1e-10`) |
+
+```sh
+cd lob-eval && cargo test --locked && cargo build --release --locked
+cd .. && python3 scripts/verify_lob_eval_parity.py
+```
 
 ## Code and data
 
