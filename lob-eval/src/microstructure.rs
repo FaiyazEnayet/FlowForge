@@ -96,7 +96,7 @@ pub fn pearson_corr(a: &[f64], b: &[f64]) -> EvalResult<(f64, bool)> {
 /// Per-window Pearson correlation of `a[t]` with `b[t + lag]`.
 /// Constant segments produce `f64::NAN`, matching FlowForge's `_per_window_corr`.
 pub fn per_window_corr(a: &[f64], b: &[f64], steps: usize, lag: isize) -> EvalResult<Vec<f64>> {
-    if a.len() != b.len() || steps == 0 || a.len() % steps != 0 {
+    if a.len() != b.len() || steps == 0 || !a.len().is_multiple_of(steps) {
         return Err(EvalError::ShapeMismatch(
             "per_window_corr requires aligned (n_windows, steps) slices".to_string(),
         ));

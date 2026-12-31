@@ -3,9 +3,7 @@ use std::collections::BTreeMap;
 use lob_eval::bootstrap::{
     block_summary, paired_stratified_bootstrap, segment_aware_blocks, StratumInput,
 };
-use lob_eval::depth_metrics::{
-    conditional_score, score_windows, validity_score, wasserstein1,
-};
+use lob_eval::depth_metrics::{conditional_score, score_windows, validity_score, wasserstein1};
 use lob_eval::error::{check_probability, check_weights, EvalError};
 use lob_eval::features::{WindowSet, N_FEATURES};
 use lob_eval::json::parse_json;

@@ -97,7 +97,10 @@ pub fn wasserstein1(a: &[f64], b: &[f64]) -> EvalResult<f64> {
     Ok(dist)
 }
 
-pub fn marginal_score(real: &WindowSet, gen: &WindowSet) -> EvalResult<(f64, BTreeMap<String, f64>)> {
+pub fn marginal_score(
+    real: &WindowSet,
+    gen: &WindowSet,
+) -> EvalResult<(f64, BTreeMap<String, f64>)> {
     let mut per = BTreeMap::new();
     let mut sum = 0.0;
     for (i, &name) in FEATURE_NAMES.iter().enumerate() {
@@ -111,7 +114,12 @@ pub fn marginal_score(real: &WindowSet, gen: &WindowSet) -> EvalResult<(f64, BTr
     Ok((sum / N_FEATURES as f64, per))
 }
 
-fn acf_feature(windows: &WindowSet, idx: usize, lag: usize, absolute: bool) -> EvalResult<(f64, bool)> {
+fn acf_feature(
+    windows: &WindowSet,
+    idx: usize,
+    lag: usize,
+    absolute: bool,
+) -> EvalResult<(f64, bool)> {
     if windows.steps <= lag {
         return Ok((0.0, true));
     }
@@ -134,7 +142,12 @@ fn acf_feature(windows: &WindowSet, idx: usize, lag: usize, absolute: bool) -> E
     pearson_corr(&a, &b)
 }
 
-fn corr_pairs(windows: &WindowSet, x_idx: usize, y_idx: usize, lag: usize) -> EvalResult<(f64, bool)> {
+fn corr_pairs(
+    windows: &WindowSet,
+    x_idx: usize,
+    y_idx: usize,
+    lag: usize,
+) -> EvalResult<(f64, bool)> {
     if windows.steps <= lag {
         return Ok((0.0, true));
     }
@@ -486,13 +499,31 @@ pub fn physical_consistency(gen: &WindowSet) -> EvalResult<BTreeMap<String, f64>
     }
     let n = rows as f64;
     out.insert("imbalance5_residual_mean".to_string(), mean(&resid5)?);
-    out.insert("imbalance5_residual_p95".to_string(), quantile(&resid5, 0.95)?);
+    out.insert(
+        "imbalance5_residual_p95".to_string(),
+        quantile(&resid5, 0.95)?,
+    );
     out.insert("imbalance20_residual_mean".to_string(), mean(&resid20)?);
-    out.insert("imbalance20_residual_p95".to_string(), quantile(&resid20, 0.95)?);
-    out.insert("nested_bid_violation_rate".to_string(), nested_bid_viol as f64 / n);
-    out.insert("nested_ask_violation_rate".to_string(), nested_ask_viol as f64 / n);
-    out.insert("nested_bid_shortfall_mean".to_string(), nested_bid_shortfall / n);
-    out.insert("nested_ask_shortfall_mean".to_string(), nested_ask_shortfall / n);
+    out.insert(
+        "imbalance20_residual_p95".to_string(),
+        quantile(&resid20, 0.95)?,
+    );
+    out.insert(
+        "nested_bid_violation_rate".to_string(),
+        nested_bid_viol as f64 / n,
+    );
+    out.insert(
+        "nested_ask_violation_rate".to_string(),
+        nested_ask_viol as f64 / n,
+    );
+    out.insert(
+        "nested_bid_shortfall_mean".to_string(),
+        nested_bid_shortfall / n,
+    );
+    out.insert(
+        "nested_ask_shortfall_mean".to_string(),
+        nested_ask_shortfall / n,
+    );
     out.insert(
         "zero_trade_inconsistency_rate".to_string(),
         zero_trade_inconsistent as f64 / n,

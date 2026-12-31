@@ -234,8 +234,11 @@ pub fn reassignment_advantage(
     for i in 0..n_q {
         let y = &observations[i];
         let matched = forecasts[i].iter().map(|x| l2_dist(x, y)).sum::<f64>() / m as f64;
-        let reassigned =
-            forecasts[permutation[i]].iter().map(|x| l2_dist(x, y)).sum::<f64>() / m as f64;
+        let reassigned = forecasts[permutation[i]]
+            .iter()
+            .map(|x| l2_dist(x, y))
+            .sum::<f64>()
+            / m as f64;
         if reassigned <= 0.0 {
             return Err(EvalError::InvalidParameter(
                 "reassigned distance must be positive".to_string(),

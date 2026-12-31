@@ -8,17 +8,16 @@ jobs:
   test:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-python@v7
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
           pip install torch --index-url https://download.pytorch.org/whl/cpu
-          pip install pytest
           if [ -f requirements.txt ]; then pip install -r requirements.txt; fi
-          if [ -f pyproject.toml ]; then pip install -e ".[dev]" 2>/dev/null || pip install -e .; fi
+          pip install -e ".[dev]"
       - name: Run tests
         run: python -m pytest tests/ -q
   lob-eval:
@@ -29,7 +28,24 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Check formatting
+        run: cargo fmt --check
+      - name: Run Clippy
+        run: cargo clippy --all-targets -- -D warnings
       - name: Run Rust unit tests
         run: cargo test --locked
       - name: Build release binary
         run: cargo build --release --locked
+      - name: Install Python parity dependencies
+        working-directory: .
+        run: |
+          python -m pip install --upgrade pip
+          pip install numpy
+      - name: Verify lob-eval parity
+        working-directory: .
+        run: python3 scripts/verify_lob_eval_parity.py
