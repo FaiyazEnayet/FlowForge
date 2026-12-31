@@ -46,9 +46,9 @@ jobs:
           context: .
           push: true
           tags: |
-            ghcr.io/faiyazenayet/flowforge-lob-eval:${{ steps.meta.outputs.tag }}
-            ghcr.io/faiyazenayet/flowforge-lob-eval:${{ steps.meta.outputs.version }}
-            ghcr.io/faiyazenayet/flowforge-lob-eval:latest
+            ghcr.io/faiyazenayet/flowforge:${{ steps.meta.outputs.tag }}
+            ghcr.io/faiyazenayet/flowforge:${{ steps.meta.outputs.version }}
+            ghcr.io/faiyazenayet/flowforge:latest
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
