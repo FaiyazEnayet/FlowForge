@@ -257,7 +257,10 @@ fn bootstrap_seed_reproducibility_and_point_estimate_invariance() {
     let r2 = paired_stratified_bootstrap(&strata, 500, 12345).unwrap();
     let r3 = paired_stratified_bootstrap(&strata, 500, 99999).unwrap();
 
-    assert_eq!(r1["baseline"].point.to_bits(), r2["baseline"].point.to_bits());
+    assert_eq!(
+        r1["baseline"].point.to_bits(),
+        r2["baseline"].point.to_bits()
+    );
     assert_eq!(
         r1["baseline"].ci95[0].to_bits(),
         r2["baseline"].ci95[0].to_bits()
@@ -266,5 +269,8 @@ fn bootstrap_seed_reproducibility_and_point_estimate_invariance() {
         r1["baseline"].ci95[1].to_bits(),
         r2["baseline"].ci95[1].to_bits()
     );
-    assert_eq!(r1["baseline"].point.to_bits(), r3["baseline"].point.to_bits());
+    assert_eq!(
+        r1["baseline"].point.to_bits(),
+        r3["baseline"].point.to_bits()
+    );
 }
